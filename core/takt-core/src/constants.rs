@@ -1,7 +1,9 @@
 //! Exact integer consensus constants matching MASTER_SPEC_v1.3.txt (zero floats!).
 
 pub const PULSE_PER_TAKT: u128 = 1_000_000_000_000;
-pub const MAX_EMISSION_TAKT: u128 = 100_000_000;
+/// Approximate primary halving-curve target (~97.76M TAKT over the first 20 years),
+/// followed by perpetual `TAIL_EMISSION_PULSE` (0.3 TAKT/block, Monero-style) + 50% fee burn.
+pub const PRIMARY_EMISSION_TARGET_TAKT: u128 = 100_000_000;
 
 pub const TESTNET_CHAIN_ID: u64 = 71401;
 pub const MAINNET_CHAIN_ID: u64 = 71400;
