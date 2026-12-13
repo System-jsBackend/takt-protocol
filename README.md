@@ -22,6 +22,9 @@
 
 - **Maintainers:** Takt Protocol Contributors
 - **Official Launch & Swap Portal:** https://labs.aifast.com.tr/
+- **1:1 Proof-of-Reserve Bridge & Vault (`takt164sy...rxjxrs`):** https://labs.aifast.com.tr/bridge.php
+- **Live HTTP 402 Showcase & `<1 ms` Benchmark:** https://labs.aifast.com.tr/402.php · `https://labs.aifast.com.tr/takt402-api.php?endpoint=telemetry`
+- **One-Click CPU Miner Bundles (`v1.3.4`):** [Windows 64-bit (`.zip`)](https://labs.aifast.com.tr/downloads/takt-miner-v1.3.4-win64.zip) · [Linux x64 (`.tar.gz`)](https://labs.aifast.com.tr/downloads/takt-miner-v1.3.4-linux-x64.tar.gz) · [SHA256SUMS.txt](https://labs.aifast.com.tr/downloads/SHA256SUMS.txt)
 - **Brand assets:** [`brand/`](./brand) — SVG + 512/256/128/64/32 PNG + Trust Wallet asset bundle
 - **wTAKT logo (512):** https://labs.aifast.com.tr/assets/takt/takt-logo-512.png
 - **Token list (Uniswap Labs schema):** https://labs.aifast.com.tr/takt-tokenlist.json

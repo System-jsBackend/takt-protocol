@@ -20,6 +20,9 @@
 ## Canlı Ağ & Doğrulanmış Kontratlar
 
 - **Lansman & Canlı Takas Portalı:** https://labs.aifast.com.tr/
+- **1:1 Rezerv Kanıtı & Çift Yönlü Köprü (`takt164sy...rxjxrs`):** https://labs.aifast.com.tr/bridge.php
+- **Canlı HTTP 402 & `<1 ms` Benchmark Vitrini:** https://labs.aifast.com.tr/402.php · `https://labs.aifast.com.tr/takt402-api.php?endpoint=telemetry`
+- **Hazır Tek-Tık CPU Madenci Paketleri (`v1.3.4`):** [Windows 64-bit (`.zip`)](https://labs.aifast.com.tr/downloads/takt-miner-v1.3.4-win64.zip) · [Linux x64 (`.tar.gz`)](https://labs.aifast.com.tr/downloads/takt-miner-v1.3.4-linux-x64.tar.gz) · [SHA256SUMS.txt](https://labs.aifast.com.tr/downloads/SHA256SUMS.txt)
 - **Kuantum L1 Mainnet (`chain_id = 71400`) Genel HTTPS RPC:** `https://labs.aifast.com.tr/rpc.php`
 - **P2P Seed Düğümü:** `185.254.31.55:19401`
 - **Base Mainnet `wTAKT` (12 Ondalık ERC-20):** `0x3A139a78a979355913e6929A0891Ad62ADEe4E53` ([Basescan Doğrulandı](https://basescan.org/address/0x3A139a78a979355913e6929A0891Ad62ADEe4E53#code))
