@@ -13,11 +13,28 @@ async fn main() {
     let mut data_dir = "./takt-data".to_string();
     let mut bootnodes: Vec<String> = Vec::new();
     let mut mine = false;
+    let mut miner_threads: usize = std::env::var("TAKT_MINER_THREADS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, 64);
     let mut miner_seed_hex: Option<String> = std::env::var("TAKT_MINER_SEED_HEX")
         .or_else(|_| std::env::var("TAKT_MAINNET_SEED"))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    // Guvenlik: seed'i argv'de tasimak yerine dosyadan okumak tercih edilir
+    // (surec argumanlari `ps`/Task Manager ile gorulebilir).
+    if miner_seed_hex.is_none() {
+        if let Ok(path) = std::env::var("TAKT_MINER_SEED_FILE") {
+            if let Ok(contents) = std::fs::read_to_string(path.trim()) {
+                let trimmed = contents.trim().to_string();
+                if !trimmed.is_empty() {
+                    miner_seed_hex = Some(trimmed);
+                }
+            }
+        }
+    }
     let mut miner_address: Option<String> = None;
     let mut chain_id = TESTNET_CHAIN_ID;
     let mut block_pace_secs = 20u64;
@@ -53,6 +70,15 @@ async fn main() {
                 miner_seed_hex = Some(args[i + 1].clone());
                 i += 2;
             }
+            "--miner-seed-file" if i + 1 < args.len() => {
+                if let Ok(contents) = std::fs::read_to_string(&args[i + 1]) {
+                    let trimmed = contents.trim().to_string();
+                    if !trimmed.is_empty() {
+                        miner_seed_hex = Some(trimmed);
+                    }
+                }
+                i += 2;
+            }
             "--miner-address" if i + 1 < args.len() => {
                 miner_address = Some(args[i + 1].clone());
                 i += 2;
@@ -66,6 +92,7 @@ async fn main() {
                 i += 2;
             }
             "--threads" if i + 1 < args.len() => {
+                miner_threads = args[i + 1].parse::<usize>().unwrap_or(1).clamp(1, 64);
                 i += 2;
             }
             other => {
@@ -89,8 +116,14 @@ async fn main() {
     .expect("failed to initialize NodeShared");
 
     println!(
-        "takt-node v1.3 starting | chain_id={} | rpc={} | p2p={} | mining={} | address={}",
-        chain_id, rpc_listen, p2p_listen, mine, shared.miner_address
+        "takt-node v{} starting | chain_id={} | rpc={} | p2p={} | mining={} | threads={} | address={}",
+        env!("CARGO_PKG_VERSION"),
+        chain_id,
+        rpc_listen,
+        p2p_listen,
+        mine,
+        miner_threads,
+        shared.miner_address
     );
 
     let p2p_addr: SocketAddr = p2p_listen.parse().expect("invalid --p2p-listen");
@@ -105,7 +138,7 @@ async fn main() {
     }
 
     if mine {
-        tokio::spawn(run_miner_loop(shared.clone(), block_pace_secs));
+        tokio::spawn(run_miner_loop(shared.clone(), block_pace_secs, miner_threads));
     }
 
     let rpc_addr: SocketAddr = rpc_listen.parse().expect("invalid --rpc-listen");

@@ -1,6 +1,6 @@
 use crate::constants::{
     compute_block_reward_pulse, compute_fee_split, BASE_TX_FEE_PULSE, LWMA_WINDOW,
-    PULSE_PER_TAKT, TESTNET_CHAIN_ID,
+    MAX_BLOCK_TXS, MAX_FUTURE_BLOCK_DRIFT_SEC, MEDIAN_TIME_PAST_WINDOW, PULSE_PER_TAKT,
 };
 use crate::crypto::{
     derive_address_from_pubkey, keccak_256, sha3_256, verify_keccak_chain, verify_signature,
@@ -214,6 +214,21 @@ impl ChainState {
 
     pub fn get_nonce(&self, address: &str) -> u64 {
         self.accounts.get(address).map(|a| a.nonce).unwrap_or(0)
+    }
+
+    /// Median of the last `MEDIAN_TIME_PAST_WINDOW` block timestamps (Bitcoin-style).
+    /// `None` while the chain has fewer than two post-genesis timestamps.
+    pub fn median_time_past(&self) -> Option<u64> {
+        if self.recent_timestamps.len() < 2 {
+            return None;
+        }
+        let start = self
+            .recent_timestamps
+            .len()
+            .saturating_sub(MEDIAN_TIME_PAST_WINDOW);
+        let mut window: Vec<u64> = self.recent_timestamps[start..].to_vec();
+        window.sort_unstable();
+        Some(window[window.len() / 2])
     }
 
     pub fn apply_tx(
@@ -515,6 +530,17 @@ impl ChainState {
         timestamp: u64,
     ) -> Result<(Block, Self), StateError> {
         let mut next = self.clone();
+        // Konsensus: blok basina tx limiti ve zaman tabani.
+        // Madenci saati geride olsa bile gecerli bir blok uretilebilsin diye zaman damgasi
+        // onceki bloktan ve MTP'den geriye gitmez (esitlik serbesttir).
+        let txs: Vec<SignedTransaction> = txs.into_iter().take(MAX_BLOCK_TXS).collect();
+        let prev_ts = self.recent_timestamps.last().copied().unwrap_or(0);
+        let mut timestamp = timestamp.max(prev_ts);
+        if let Some(mtp) = self.median_time_past() {
+            if timestamp < mtp {
+                timestamp = mtp;
+            }
+        }
         let next_height = if self.height == 0 && self.tip_hash == "00".repeat(32) {
             0
         } else {
@@ -573,7 +599,9 @@ impl ChainState {
         Ok((block, next))
     }
 
-    pub fn apply_block(&mut self, block: &Block) -> Result<(), StateError> {
+    /// Consensus validation that is independent of the wall clock: the validator passes
+    /// its current unix time in `now_secs` (kept explicit so tests stay deterministic).
+    pub fn apply_block_at(&mut self, block: &Block, now_secs: u64) -> Result<(), StateError> {
         let is_genesis = self.height == 0 && self.tip_hash == "00".repeat(32);
         let expected_height = if is_genesis { 0 } else { self.height + 1 };
         if block.header.height != expected_height {
@@ -608,6 +636,56 @@ impl ChainState {
         }
         let _ = crate::crypto::address_to_hash32(&block.header.miner_address)
             .map_err(|_| StateError::InvalidBlock("invalid miner takt1 address".into()))?;
+
+        // Timestamp kurallari: bir madenci saati geriye cekerek zorlugu dusuremez.
+        // NOT: ayni saniyede birden fazla blok mesru olabilir (dusuk zorluk), bu yuzden
+        // "esit" zaman damgalari kabul edilir; sadece MTP'nin altina inmek ve zamanda
+        // geriye gitmek reddedilir.
+        if !is_genesis {
+            if let Some(mtp) = self.median_time_past() {
+                if block.header.timestamp < mtp {
+                    return Err(StateError::InvalidBlock(format!(
+                        "timestamp {} below median-time-past {}",
+                        block.header.timestamp, mtp
+                    )));
+                }
+            }
+            if let Some(prev_ts) = self.recent_timestamps.last() {
+                if block.header.timestamp < *prev_ts {
+                    return Err(StateError::InvalidBlock(format!(
+                        "timestamp {} moved backwards (previous {})",
+                        block.header.timestamp, prev_ts
+                    )));
+                }
+            }
+            let max_allowed = now_secs.saturating_add(MAX_FUTURE_BLOCK_DRIFT_SEC);
+            if block.header.timestamp > max_allowed {
+                return Err(StateError::InvalidBlock(format!(
+                    "timestamp {} too far in the future (max {})",
+                    block.header.timestamp, max_allowed
+                )));
+            }
+        }
+
+        // Blok basina tx limiti (DoS hardening, deterministik).
+        if block.txs.len() > MAX_BLOCK_TXS {
+            return Err(StateError::InvalidBlock(format!(
+                "too many transactions in block: {} > {}",
+                block.txs.len(),
+                MAX_BLOCK_TXS
+            )));
+        }
+
+        // tx_root alani bloktaki islemlerle birebir tutmali (mutabakat butunlugu).
+        // Genesis, sabit "TAKT_GENESIS_EMPTY_TXS" alan adini kullanir; kontrol genesis disidir.
+        if !is_genesis {
+            let expected_tx_root = Self::compute_tx_root(&block.txs)?;
+            if block.header.tx_root != expected_tx_root {
+                return Err(StateError::InvalidBlock(
+                    "tx_root mismatch: header does not commit to block transactions".into(),
+                ));
+            }
+        }
 
         let mut next = self.clone();
         let mut burned_sum = 0u128;
@@ -663,6 +741,15 @@ impl ChainState {
 
         *self = next;
         Ok(())
+    }
+
+    /// Convenience wrapper that validates against the local system clock.
+    pub fn apply_block(&mut self, block: &Block) -> Result<(), StateError> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        self.apply_block_at(block, now)
     }
 }
 
@@ -969,5 +1056,135 @@ mod tests {
 
         // Nonce replay must fail
         assert!(state.apply_tx(&tx, 2, 1_700_000_040).is_err());
+    }
+
+    fn mine_block(block: &mut Block) {
+        loop {
+            let p = block.header.pow_hash();
+            if hash_meets_difficulty(&p, block.header.difficulty) {
+                block.pow_hash = hex::encode(p);
+                block.hash = block.header.block_hash_hex();
+                return;
+            }
+            block.header.nonce = block.header.nonce.wrapping_add(1);
+        }
+    }
+
+    #[test]
+    fn test_median_time_past_and_timestamp_rules() {
+        let miner = generate_keypair_from_seed([5u8; 32]).unwrap();
+        let mut state = ChainState::new(TESTNET_CHAIN_ID);
+        let genesis = ChainState::genesis_block(TESTNET_CHAIN_ID, &miner.address, 1_700_000_000);
+        state.apply_block(&genesis).unwrap();
+        assert!(state.median_time_past().is_none());
+
+        for i in 1..=3u64 {
+            let ts = 1_700_000_000 + i * 20;
+            let (mut b, _) = state
+                .build_candidate_block(&miner.address, vec![], ts)
+                .unwrap();
+            mine_block(&mut b);
+            state.apply_block(&b).unwrap();
+        }
+        let mtp = state.median_time_past().unwrap();
+        assert!(mtp >= 1_700_000_040, "unexpected MTP {mtp}");
+
+        // MTP'den geriye giden zaman damgasi reddedilmeli (zorluk dusurme girisimi).
+        let (mut stale, _) = state
+            .build_candidate_block(&miner.address, vec![], mtp)
+            .unwrap();
+        stale.header.timestamp = mtp.saturating_sub(1);
+        mine_block(&mut stale);
+        let err = state.apply_block(&stale).unwrap_err().to_string();
+        assert!(err.contains("median-time-past"), "unexpected error: {err}");
+        assert_eq!(state.height, 3);
+
+        // Ayni saniyede gelen bloklar (esit zaman damgasi) mesru kabul edilir; dusuk zorlukta
+        // saniyede birden fazla blok uretilebilir.
+        let prev_ts = *state.recent_timestamps.last().unwrap();
+        let (mut same_ts, _) = state
+            .build_candidate_block(&miner.address, vec![], prev_ts)
+            .unwrap();
+        assert_eq!(same_ts.header.timestamp, prev_ts);
+        mine_block(&mut same_ts);
+        state.apply_block(&same_ts).unwrap();
+        assert_eq!(state.height, 4);
+
+        // Cok ileri tarihli blok, validator saatine gore reddedilmeli.
+        let future_ts = 2_000_000_000u64;
+        let (mut future, _) = state
+            .build_candidate_block(&miner.address, vec![], future_ts)
+            .unwrap();
+        mine_block(&mut future);
+        let err = state
+            .apply_block_at(&future, 1_700_000_100)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("too far in the future"), "unexpected error: {err}");
+
+        // Ayni blok, kendi zamanina yakin bir saatle gecerli olmali.
+        state.apply_block_at(&future, future_ts).unwrap();
+        assert_eq!(state.height, 5);
+    }
+
+    #[test]
+    fn test_block_tx_limit_and_tx_root_commitment() {
+        let miner = generate_keypair_from_seed([6u8; 32]).unwrap();
+        let buyer = generate_keypair_from_seed([7u8; 32]).unwrap();
+        let mut state = ChainState::new(TESTNET_CHAIN_ID);
+        let genesis = ChainState::genesis_block(TESTNET_CHAIN_ID, &miner.address, 1_700_000_000);
+        state.apply_block(&genesis).unwrap();
+
+        // 205 farkli (nonce artan) islem uret: 200'u gecerli, 5'i limit disi.
+        let mut txs: Vec<SignedTransaction> = Vec::new();
+        for nonce in 0..(MAX_BLOCK_TXS as u64 + 5) {
+            let preimage = encode_transfer_binary(
+                TESTNET_CHAIN_ID,
+                nonce,
+                &miner.address,
+                &buyer.address,
+                1,
+                BASE_TX_FEE_PULSE,
+            )
+            .unwrap();
+            let sig = sign_message(&preimage, &miner.secret_key).unwrap();
+            txs.push(SignedTransaction {
+                chain_id: TESTNET_CHAIN_ID,
+                nonce,
+                payload: TxPayload::Transfer {
+                    sender: miner.address.clone(),
+                    recipient: buyer.address.clone(),
+                    amount_pulse: "1".into(),
+                    fee_pulse: BASE_TX_FEE_PULSE.to_string(),
+                },
+                public_key_hex: hex::encode(miner.public_key),
+                signature_hex: hex::encode(sig),
+            });
+        }
+
+        // build_candidate_block fazla islemleri sessizce kirpmali.
+        let (candidate, _) = state
+            .build_candidate_block(&miner.address, txs.clone(), 1_700_000_020)
+            .unwrap();
+        assert_eq!(candidate.txs.len(), MAX_BLOCK_TXS);
+
+        // Limitin uzerinde blok reddedilmeli.
+        let (mut over, _) = state
+            .build_candidate_block(&miner.address, vec![], 1_700_000_020)
+            .unwrap();
+        over.txs = txs[..(MAX_BLOCK_TXS + 1)].to_vec();
+        over.header.tx_root = ChainState::compute_tx_root(&over.txs).unwrap();
+        mine_block(&mut over);
+        let err = state.apply_block(&over).unwrap_err().to_string();
+        assert!(err.contains("too many transactions"), "unexpected error: {err}");
+
+        // tx_root bloktaki islemleri temsil etmiyorsa reddedilmeli.
+        let (mut bad_root, _) = state
+            .build_candidate_block(&miner.address, vec![], 1_700_000_020)
+            .unwrap();
+        bad_root.header.tx_root = "11".repeat(32);
+        mine_block(&mut bad_root);
+        let err = state.apply_block(&bad_root).unwrap_err().to_string();
+        assert!(err.contains("tx_root mismatch"), "unexpected error: {err}");
     }
 }

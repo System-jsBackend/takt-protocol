@@ -35,6 +35,8 @@
 ## Live Mainnet (`chain_id = 71400`) & Base DEX Rail (`chain_id = 8453`)
 
 - **Genesis Hash (Block `#0`):** `33f002e8dfc08230f10f2f0f57030045e6c820af4c6a71aaa3596fc0080649c7`
+- **Consensus ruleset:** v1.4 — `tx_root` commitment, median-time-past, heaviest-chain fork choice
+  ([`docs/SECURITY_MODEL.md`](./docs/SECURITY_MODEL.md))
 - **Public HTTPS L1 JSON-RPC 2.0:** `https://labs.aifast.com.tr/rpc.php`
 - **Public P2P Seed Node:** `185.254.31.55:19401`
 - **Live Explorer:** https://labs.aifast.com.tr/explorer.php
@@ -43,11 +45,18 @@
 - **TaktHashchainChannel on Base Mainnet:** `0xC3F19993aCF422257044f0211306D3D74EB31639` — ✅ [Basescan verified](https://basescan.org/address/0xC3F19993aCF422257044f0211306D3D74EB31639#code)
 - **Uniswap v3 Live Pool (`wTAKT / ETH`, 1% fee):** `0x1b72d96A7fBb22aE0B4BAfC921A47CEA68B075a4` — [Trade on Portal](https://labs.aifast.com.tr/market.php) · [Trade on Uniswap](https://app.uniswap.org/swap?chain=base&inputCurrency=ETH&outputCurrency=0x3A139a78a979355913e6929A0891Ad62ADEe4E53)
 - **Bridge relayer (quorum 1):** `0xfB11e6DCdC84E73d4a32293d2585c51c45C6fF85`
+  > **Trust note:** wTAKT is a 1:1 vault-backed representation of TAKT, but mints are currently
+  > attested by a **single relayer EOA** (quorum 1). See [`docs/SECURITY_MODEL.md`](./docs/SECURITY_MODEL.md)
+  > §"wTAKT bridge trust model". 2-of-3 cosigners + timelock is the next milestone; do not bridge
+  > amounts you are not prepared to trust to that key.
 - **Join as a CPU Miner:**
   ```bash
-  export TAKT_MINER_SEED_HEX="<optional-64-char-hex-seed>"
-  ./takt-node --chain-id 71400 --bootnodes 185.254.31.55:19401 --data-dir ./takt-mainnet --mine --threads 2
+  # Recommended: keep the seed out of argv/process list.
+  printf '%s' "$TAKT_SEED_HEX" > ~/.takt/miner.seed && chmod 600 ~/.takt/miner.seed
+  ./takt-node --chain-id 71400 --bootnodes 185.254.31.55:19401 \
+    --data-dir ./takt-mainnet --mine --threads 2 --miner-seed-file ~/.takt/miner.seed
   ```
+  `--threads N` now really runs N parallel nonce searchers (1..64).
 
 ---
 
@@ -118,6 +127,25 @@ All consensus math is strictly integer-only (`u128` in Rust / `bigint` in TypeSc
 
 ---
 
+## Security & Decentralization (consensus v1.4)
+
+Full threat model, trust assumptions and residual risks: [`docs/SECURITY_MODEL.md`](./docs/SECURITY_MODEL.md).
+
+| Layer | Hardening shipped in v1.4 | Residual risk |
+|---|---|---|
+| Consensus | `tx_root` commitment, `MAX_BLOCK_TXS = 200`, Bitcoin-style **median-time-past** + 2 h future drift bound, difficulty equality check, cumulative-work accounting | No formal verification or external audit yet |
+| Fork choice | **Heaviest chain by cumulative work** (`MAX_REORG_DEPTH = 20 000`), orphan transactions re-enter the mempool; height alone never wins | No headers-first sync, no anchor checkpoints |
+| P2P | Block **and** transaction re-gossip (multi-hop, loop-safe via `seen_txs`), 10 s periodic sync ticker, 64-connection cap, 8 MiB frame cap | No PEX/DHT discovery yet — bootnodes are static |
+| Mempool / RPC | 4 096-tx mempool cap, 64 KiB tx cap, optional `TAKT_RPC_ADMIN_TOKEN` for `takt_submitBlock` / `takt_faucet`, configurable CORS (`TAKT_RPC_ALLOW_ORIGIN`) | The public RPC gateway is an allowlist proxy, not an authenticated service |
+| Key handling | `--miner-seed-file` / `TAKT_MINER_SEED_FILE` keeps seeds out of argv; seeds are never printed | One node still starts with an argv seed (operator migration pending) |
+| Mining | `--threads N` performs a real parallel nonce search (1..64) | A single operator currently controls the majority of hashrate |
+| Bridge | 1:1 proof-of-reserve vault, cosign mints, quorum signatures required | **Quorum = 1 single EOA**, no pause/rotation governance, no on-chain ML-DSA verification |
+
+**Decentralization roadmap (in order):** public P2P peer discovery (PEX) → independent 3rd seed node →
+2-of-3 bridge cosigners + timelock → independent audit → anchor checkpoints for safe fast-sync.
+
+---
+
 ## Repository Structure
 
 ```text
@@ -140,6 +168,7 @@ takt-protocol/
 │   └── demo-client-agent/       # 50-chunk AI-to-AI streaming payment demo
 └── docs/
     ├── MASTER_SPEC_v1.3.txt     # Single source of truth specification
+    ├── SECURITY_MODEL.md        # Threat model, trust assumptions, residual risks
     └── LAUNCH_KIT.md            # Community launch templates
 ```
 

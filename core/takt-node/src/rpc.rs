@@ -1,6 +1,6 @@
 use crate::NodeShared;
 use axum::extract::State;
-use axum::http::Method;
+use axum::http::{HeaderMap, HeaderValue, Method};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -8,6 +8,17 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use takt_core::{derive_address_from_pubkey, verify_signature, SignedTransaction, TxPayload};
 use tower_http::cors::{Any, CorsLayer};
+
+/// Bu metodlar yalnizca loopback/yonetici tarafindan cagrilmalidir. `TAKT_RPC_ADMIN_TOKEN`
+/// ortam degiskeni tanimliysa `X-Takt-Admin-Token` basligi zorunlu olur.
+const ADMIN_METHODS: [&str; 2] = ["takt_submitBlock", "takt_faucet"];
+
+fn admin_token() -> Option<String> {
+    std::env::var("TAKT_RPC_ADMIN_TOKEN")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
 
 #[derive(Debug, Deserialize)]
 pub struct JsonRpcRequest {
@@ -35,10 +46,18 @@ pub struct JsonRpcError {
 }
 
 pub fn build_router(shared: Arc<NodeShared>) -> Router {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-        .allow_headers(Any);
+    // CORS: varsayilan "*" (halka acik explorer), `TAKT_RPC_ALLOW_ORIGIN` ile daraltilabilir.
+    let allow_origin = std::env::var("TAKT_RPC_ALLOW_ORIGIN").unwrap_or_else(|_| "*".to_string());
+    let cors = if allow_origin.trim() == "*" {
+        CorsLayer::new().allow_origin(Any)
+    } else {
+        match HeaderValue::from_str(allow_origin.trim()) {
+            Ok(origin) => CorsLayer::new().allow_origin(origin),
+            Err(_) => CorsLayer::new().allow_origin(Any),
+        }
+    }
+    .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+    .allow_headers(Any);
 
     Router::new()
         .route("/health", get(health_handler))
@@ -54,9 +73,31 @@ async fn health_handler(State(shared): State<Arc<NodeShared>>) -> Json<Value> {
 
 async fn rpc_handler(
     State(shared): State<Arc<NodeShared>>,
+    headers: HeaderMap,
     Json(req): Json<JsonRpcRequest>,
 ) -> Json<JsonRpcResponse> {
     let id = req.id.unwrap_or(Value::Null);
+
+    if ADMIN_METHODS.contains(&req.method.as_str()) {
+        if let Some(required) = admin_token() {
+            let provided = headers
+                .get("x-takt-admin-token")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default();
+            if provided != required {
+                return Json(JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id,
+                    result: None,
+                    error: Some(JsonRpcError {
+                        code: -32001,
+                        message: "admin token required for this method".to_string(),
+                    }),
+                });
+            }
+        }
+    }
+
     match dispatch_method(&shared, &req.method, req.params).await {
         Ok(res) => Json(JsonRpcResponse {
             jsonrpc: "2.0",
@@ -359,6 +400,14 @@ pub async fn dispatch_method(
             Ok(res)
         }
         "takt_getBlockTemplate" => {
+            {
+                let st = shared.chain.lock().await;
+                if !st.has_any_blocks() {
+                    return Err(
+                        "chain not synced yet: refusing to build a block template".to_string()
+                    );
+                }
+            }
             let miner_addr = params
                 .get("minerAddress")
                 .and_then(|v| v.as_str())

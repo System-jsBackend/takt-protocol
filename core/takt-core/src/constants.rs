@@ -27,6 +27,24 @@ pub const ML_DSA_65_SIG_LEN: usize = 3309;
 
 pub const LWMA_WINDOW: usize = 12;
 
+/// Consensus hardening: maximum number of transactions a single block may carry.
+/// Bounds block size (and therefore P2P frame memory) deterministically for every node.
+pub const MAX_BLOCK_TXS: usize = 200;
+
+/// Consensus hardening: Bitcoin-style median-time-past window. A block timestamp must be
+/// strictly greater than the median of the previous `MEDIAN_TIME_PAST_WINDOW` timestamps,
+/// which prevents a miner from driving the retarget clock backwards to cheapen difficulty.
+pub const MEDIAN_TIME_PAST_WINDOW: usize = 11;
+
+/// Consensus hardening: how far in the future (seconds) a block timestamp may be.
+pub const MAX_FUTURE_BLOCK_DRIFT_SEC: u64 = 7_200;
+
+/// Mempool hardening: cap on queued (unconfirmed) transactions per node.
+pub const MAX_MEMPOOL_TXS: usize = 4_096;
+
+/// Mempool hardening: cap on the JSON size of a single signed transaction.
+pub const MAX_TX_BYTES: usize = 64 * 1024;
+
 /// Compute deterministic block reward in `pulse` (exact u128 bit-shift halving + tail floor).
 pub fn compute_block_reward_pulse(block_height: u64) -> u128 {
     let era = block_height / HALVING_INTERVAL_BLOCKS;

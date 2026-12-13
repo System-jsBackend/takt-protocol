@@ -5,16 +5,22 @@ use p2p::OutboundGossip;
 use serde_json::{json, Value};
 use sled::Db;
 use std::collections::{BTreeSet, HashSet};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use takt_core::{
     compute_block_reward_pulse, encode_transfer_binary, generate_keypair_from_seed,
-    generate_keypair_random, hash_meets_difficulty, sign_message, BASE_TX_FEE_PULSE,
-    Block, ChainState, SignedTransaction, TaktKeypair, TxPayload,
+    generate_keypair_random, hash_meets_difficulty, sign_message, BASE_TX_FEE_PULSE, Block,
+    ChainState, SignedTransaction, TaktKeypair, TxPayload, MAX_BLOCK_TXS, MAX_MEMPOOL_TXS,
+    MAX_TX_BYTES,
 };
 use tokio::sync::{broadcast, Mutex};
 use tokio::time::{sleep, Duration};
 
 pub const GENESIS_TIMESTAMP: u64 = 1_765_584_000;
+
+/// En derin kabul edilen yeniden duzenleme (reorg). Daha derin bir zincir geldiyse
+/// dugum once "en agir zincir" kuralini uygular; sinir DoS'a karsi korumadir.
+pub const MAX_REORG_DEPTH: u64 = 20_000;
 
 pub struct PersistentChain {
     pub db: Db,
@@ -100,6 +106,40 @@ impl PersistentChain {
         }
         out
     }
+
+    /// Canonical zinciri genesis'ten `height` dahil yeniden oynatip temiz bir durum uretir.
+    /// Reorg sirasinda "ortak atadan sonra yeni dali uygulama" icin kullanilir.
+    pub fn rebuild_state_upto(&self, height: u64, now: u64) -> Result<ChainState, String> {
+        let mut state = ChainState::new(self.state.chain_id);
+        for h in 0..=height {
+            let block = self
+                .get_block(h)
+                .ok_or_else(|| format!("missing canonical block {h}"))?;
+            state
+                .apply_block_at(&block, now)
+                .map_err(|e| format!("replay block {h} failed: {e}"))?;
+        }
+        Ok(state)
+    }
+
+    /// `keep_height` ustundeki (eski dal) blok kayitlarini siler.
+    pub fn delete_blocks_above(&self, keep_height: u64) -> Result<(), String> {
+        let mut stale: Vec<Vec<u8>> = Vec::new();
+        for item in self.db.scan_prefix(b"block:") {
+            let (key, _) = item.map_err(|e| e.to_string())?;
+            if key.len() != 14 {
+                continue;
+            }
+            let height = u64::from_be_bytes(key[6..14].try_into().unwrap_or([0u8; 8]));
+            if height > keep_height {
+                stale.push(key.to_vec());
+            }
+        }
+        for key in stale {
+            self.db.remove(key).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
 }
 
 fn block_key(height: u64) -> [u8; 14] {
@@ -117,6 +157,11 @@ pub struct NodeShared {
     pub miner_keypair: TaktKeypair,
     pub miner_address: String,
     pub is_mining: bool,
+    /// Acik P2P baglanti sayaci (inbound + outbound); peer cap icin kullanilir.
+    pub active_connections: AtomicUsize,
+    /// Peers'ten gorulen en yuksek blok yuksekligi. Madenci bu yukseklige yetismeden
+    /// kazmaz; aksi halde geride kalan dugum kendi fork'unu uretirdi.
+    pub best_known_height: AtomicU64,
 }
 
 impl NodeShared {
@@ -160,6 +205,8 @@ impl NodeShared {
             miner_keypair: kp,
             miner_address,
             is_mining,
+            active_connections: AtomicUsize::new(0),
+            best_known_height: AtomicU64::new(0),
         }))
     }
 
@@ -205,7 +252,11 @@ impl NodeShared {
             "openChannelCount": open_channels,
             "closedChannelCount": closed_channels,
             "mempoolCount": mp.len(),
+            "mempoolLimit": MAX_MEMPOOL_TXS,
+            "maxBlockTxs": MAX_BLOCK_TXS,
+            "maxReorgDepth": MAX_REORG_DEPTH,
             "peerCount": peers.len(),
+            "bestKnownHeight": self.best_known_height.load(Ordering::Relaxed),
             "peers": peers.iter().cloned().collect::<Vec<_>>(),
             "minerAddress": self.miner_address,
             "isMining": self.is_mining,
@@ -234,6 +285,10 @@ impl NodeShared {
         max_plus_one
     }
 
+    fn now_secs() -> u64 {
+        chrono::Utc::now().timestamp().max(0) as u64
+    }
+
     pub async fn submit_tx(
         &self,
         tx: SignedTransaction,
@@ -242,26 +297,48 @@ impl NodeShared {
         let tx_hash_bytes = tx.tx_hash().map_err(|e| e.to_string())?;
         let tx_hash = hex::encode(tx_hash_bytes);
 
+        let encoded_len = serde_json::to_vec(&tx).map_err(|e| e.to_string())?.len();
+        if encoded_len > MAX_TX_BYTES {
+            return Err(format!(
+                "transaction too large: {encoded_len} bytes > {MAX_TX_BYTES}"
+            ));
+        }
+
+        // 1) Mevcut duruma gore on-dogrulama (mempool'daki islemler sirayla uygulanir).
+        // Kilit sirasi her yerde chain -> mempool; ters sira deadlock uretir.
         {
-            let mut st = self.chain.lock().await;
+            let st = self.chain.lock().await;
             if st.seen_txs.contains(&tx_hash) {
                 return Ok(tx_hash);
             }
-            // Pre-validate against a simulated copy of current state + mempool
             let mut sim = st.state.clone();
-            let now = chrono::Utc::now().timestamp().max(0) as u64;
+            let now = Self::now_secs();
             let mempool = self.mempool.lock().await;
             for existing in mempool.iter() {
                 let _ = sim.apply_tx(existing, st.state.height + 1, now);
             }
             sim.apply_tx(&tx, st.state.height + 1, now)
                 .map_err(|e| e.to_string())?;
-            st.seen_txs.insert(tx_hash.clone());
         }
 
+        // 2) Mempool kapasitesi + tekrar kontrolu.
         {
             let mut mempool = self.mempool.lock().await;
-            mempool.push(tx.clone());
+            let already = mempool
+                .iter()
+                .any(|t| t.tx_hash().ok().map(hex::encode) == Some(tx_hash.clone()));
+            if !already {
+                if mempool.len() >= MAX_MEMPOOL_TXS {
+                    return Err(format!("mempool full ({MAX_MEMPOOL_TXS} txs)"));
+                }
+                mempool.push(tx.clone());
+            }
+        }
+
+        // 3) Gorulen islemlere ekle (tekrar gossip dongusunu keser).
+        {
+            let mut st = self.chain.lock().await;
+            st.seen_txs.insert(tx_hash.clone());
         }
 
         if gossip {
@@ -270,48 +347,201 @@ impl NodeShared {
         Ok(tx_hash)
     }
 
-    pub async fn accept_block_from_peer(&self, block: Block) -> Result<bool, String> {
-        let mut st = self.chain.lock().await;
-        if st.has_any_blocks() && block.header.height <= st.state.height {
-            return Ok(false);
-        }
-        st.state
-            .apply_block(&block)
-            .map_err(|e| format!("block apply failed: {e}"))?;
-        st.save_block_and_state(&block)?;
-        drop(st);
-
-        let block_tx_hashes: HashSet<String> = block
+    /// Bloktaki islemleri mempool'dan dusurur.
+    async fn cleanup_mempool_included(&self, block: &Block) {
+        let hashes: HashSet<String> = block
             .txs
             .iter()
             .filter_map(|t| t.tx_hash().ok().map(hex::encode))
             .collect();
-        if !block_tx_hashes.is_empty() {
-            let mut mp = self.mempool.lock().await;
-            mp.retain(|t| {
-                t.tx_hash()
-                    .ok()
-                    .map(|h| !block_tx_hashes.contains(&hex::encode(h)))
-                    .unwrap_or(false)
-            });
+        if hashes.is_empty() {
+            return;
         }
-        Ok(true)
+        let mut mp = self.mempool.lock().await;
+        mp.retain(|t| {
+            t.tx_hash()
+                .ok()
+                .map(|h| !hashes.contains(&hex::encode(h)))
+                .unwrap_or(false)
+        });
     }
 
-    pub async fn accept_blocks(&self, mut blocks: Vec<Block>) -> usize {
+    pub async fn accept_block_from_peer(&self, block: Block) -> Result<bool, String> {
+        Ok(self.accept_blocks(vec![block]).await > 0)
+    }
+
+    /// Art arda (contiguous) blok demetini kabul eder.
+    ///
+    /// - Dogrudan tipi uzatan zincir: sirayla uygulanir.
+    /// - Catallanma (fork): ortak ata bulunur, yeni dal bastan oynatilir ve **kumulatif is**
+    ///   (toplam difficulty) mevcut zincirden buyukse zincir degistirilir (heaviest-chain).
+    pub async fn accept_blocks(&self, blocks: Vec<Block>) -> usize {
+        let mut blocks = blocks;
         blocks.sort_by_key(|b| b.header.height);
-        let mut count = 0;
-        for b in blocks {
-            if let Ok(true) = self.accept_block_from_peer(b).await {
-                count += 1;
+        blocks.dedup_by(|a, b| a.hash == b.hash);
+        if blocks.is_empty() {
+            return 0;
+        }
+        if blocks
+            .windows(2)
+            .any(|w| w[1].header.height != w[0].header.height.saturating_add(1))
+        {
+            return 0;
+        }
+
+        let now = Self::now_secs();
+        let mut st = self.chain.lock().await;
+        let has_any = st.has_any_blocks();
+        let tip = st.state.height;
+        let first = blocks[0].header.height;
+
+        let extends_tip = if has_any {
+            first == tip.saturating_add(1) && blocks[0].header.prev_hash == st.state.tip_hash
+        } else {
+            first == 0
+        };
+
+        if extends_tip {
+            let mut applied: Vec<Block> = Vec::new();
+            for b in blocks.iter() {
+                if st.state.apply_block_at(b, now).is_err() {
+                    break;
+                }
+                if st.save_block_and_state(b).is_err() {
+                    break;
+                }
+                applied.push(b.clone());
+            }
+            if applied.is_empty() {
+                return 0;
+            }
+            let tip_block = applied.last().cloned().unwrap();
+            drop(st);
+            self.cleanup_mempool_included(&tip_block).await;
+            // Alinan blogu yeniden duyur: tek atlamali (star) topoloji zorunlulugu kalkar.
+            let _ = self.gossip_tx.send(OutboundGossip::Block(tip_block));
+            return applied.len();
+        }
+
+        // --- Catallanma / reorg yolu --------------------------------------------
+        // Demet, fork noktasinin ALTINDAN baslayabilir (locator tarzi derin senkron).
+        // En uzun ortak oneki bul; ilk farkli blok yeni dalin baslangicidir.
+        if !st.has_any_blocks() {
+            return 0;
+        }
+        let mut anchor: Option<u64> = None;
+        for b in blocks.iter() {
+            let h = b.header.height;
+            if h > tip {
+                break;
+            }
+            match st.get_block(h) {
+                Some(local) if local.hash == b.hash => anchor = Some(h),
+                _ => break,
             }
         }
-        count
+        // Demet fork noktasinin HEMEN ustunden basliyorsa (ilk blok farkli, prev bizim blok):
+        if anchor.is_none() && first > 0 {
+            if let Some(prev_block) = st.get_block(first - 1) {
+                if prev_block.hash == blocks[0].header.prev_hash {
+                    anchor = Some(first - 1);
+                }
+            }
+        }
+        let Some(anc_h) = anchor else {
+            return 0;
+        };
+        let branch: Vec<Block> = blocks
+            .iter()
+            .filter(|b| b.header.height > anc_h)
+            .cloned()
+            .collect();
+        if branch.is_empty() {
+            return 0;
+        }
+        if branch[0].header.height != anc_h.saturating_add(1) {
+            return 0;
+        }
+        let Some(anc_block) = st.get_block(anc_h) else {
+            return 0;
+        };
+        if branch[0].header.prev_hash != anc_block.hash {
+            return 0;
+        }
+        if tip.saturating_sub(anc_h) > MAX_REORG_DEPTH {
+            return 0;
+        }
+
+        let mut new_state = match st.rebuild_state_upto(anc_h, now) {
+            Ok(s) => s,
+            Err(_) => return 0,
+        };
+        for b in branch.iter() {
+            if new_state.apply_block_at(b, now).is_err() {
+                return 0;
+            }
+        }
+        // En agir zincir kazanir; esit ise mevcut zincir korunur.
+        if new_state.cumulative_work <= st.state.cumulative_work {
+            return 0;
+        }
+
+        let mut orphan_txs: Vec<SignedTransaction> = Vec::new();
+        for h in (anc_h.saturating_add(1))..=tip {
+            if let Some(b) = st.get_block(h) {
+                orphan_txs.extend(b.txs.clone());
+            }
+        }
+
+        for b in branch.iter() {
+            let Ok(bytes) = serde_json::to_vec(b) else {
+                return 0;
+            };
+            if st.db.insert(block_key(b.header.height), bytes).is_err() {
+                return 0;
+            }
+        }
+        let Ok(state_bytes) = serde_json::to_vec(&new_state) else {
+            return 0;
+        };
+        if st.db.insert("meta:state", state_bytes).is_err() {
+            return 0;
+        }
+        st.state = new_state;
+        // Orphan islemler yeniden kuyruga alinabilsin diye "gorulen" isaretlerini temizle.
+        for tx in orphan_txs.iter() {
+            if let Ok(h) = tx.tx_hash() {
+                st.seen_txs.remove(&hex::encode(h));
+            }
+        }
+        let _ = st.delete_blocks_above(st.state.height);
+        let _ = st.db.flush();
+        drop(st);
+
+        for tx in orphan_txs {
+            let _ = self.submit_tx(tx, true).await;
+        }
+        if let Some(tip_block) = branch.last().cloned() {
+            let _ = self.gossip_tx.send(OutboundGossip::Block(tip_block));
+        }
+        branch.len()
     }
 
+    /// Tek is parcacikli madencilik (API uyumlulugu icin korunur).
     pub async fn mine_one_block_sync(&self) -> Result<Block, String> {
+        self.mine_one_block_with_threads(1).await
+    }
+
+    /// `threads` is parcacigi ile paralel nonce taramasi yapar (ilk cozumu paylasir).
+    pub async fn mine_one_block_with_threads(&self, threads: usize) -> Result<Block, String> {
+        {
+            let st = self.chain.lock().await;
+            if !st.has_any_blocks() {
+                return Err("cannot mine before genesis/sync: empty chain state".into());
+            }
+        }
         let (candidate, _) = {
-            let now = chrono::Utc::now().timestamp().max(0) as u64;
+            let now = Self::now_secs();
             let mempool = self.mempool.lock().await.clone();
             let st = self.chain.lock().await;
             st.state
@@ -319,24 +549,63 @@ impl NodeShared {
                 .map_err(|e| e.to_string())?
         };
 
+        let threads = threads.clamp(1, 64);
         let mined = tokio::task::spawn_blocking(move || {
-            let mut b = candidate;
-            loop {
-                let p = b.header.pow_hash();
-                if hash_meets_difficulty(&p, b.header.difficulty) {
-                    b.pow_hash = hex::encode(p);
-                    b.hash = b.header.block_hash_hex();
-                    return b;
+            let mut mined = candidate;
+            if threads == 1 {
+                loop {
+                    let p = mined.header.pow_hash();
+                    if hash_meets_difficulty(&p, mined.header.difficulty) {
+                        mined.pow_hash = hex::encode(p);
+                        mined.hash = mined.header.block_hash_hex();
+                        return mined;
+                    }
+                    mined.header.nonce = mined.header.nonce.wrapping_add(1);
                 }
-                b.header.nonce = b.header.nonce.wrapping_add(1);
             }
+
+            let found = std::sync::atomic::AtomicBool::new(false);
+            let result: std::sync::Mutex<Option<(u64, [u8; 32])>> = std::sync::Mutex::new(None);
+            {
+                let header = &mined.header;
+                std::thread::scope(|scope| {
+                    for worker in 0..threads {
+                        let found = &found;
+                        let result = &result;
+                        scope.spawn(move || {
+                            let mut local = header.clone();
+                            let mut nonce = worker as u64;
+                            let stride = threads as u64;
+                            while !found.load(Ordering::Relaxed) {
+                                local.nonce = nonce;
+                                let p = local.pow_hash();
+                                if hash_meets_difficulty(&p, local.difficulty) {
+                                    if !found.swap(true, Ordering::Relaxed) {
+                                        *result.lock().unwrap() = Some((nonce, p));
+                                    }
+                                    return;
+                                }
+                                nonce = nonce.wrapping_add(stride);
+                            }
+                        });
+                    }
+                });
+            }
+            let (nonce, p) = result
+                .into_inner()
+                .ok()
+                .flatten()
+                .expect("miner produced no solution");
+            mined.header.nonce = nonce;
+            mined.pow_hash = hex::encode(p);
+            mined.hash = mined.header.block_hash_hex();
+            mined
         })
         .await
         .map_err(|e| e.to_string())?;
 
-        let accepted = self.accept_block_from_peer(mined.clone()).await?;
-        if accepted {
-            let _ = self.gossip_tx.send(OutboundGossip::Block(mined.clone()));
+        let accepted = self.accept_blocks(vec![mined.clone()]).await;
+        if accepted > 0 {
             Ok(mined)
         } else {
             Err("mined block became stale".into())
@@ -403,12 +672,26 @@ impl NodeShared {
     }
 }
 
-pub async fn run_miner_loop(shared: Arc<NodeShared>, pace_secs: u64) {
+pub async fn run_miner_loop(shared: Arc<NodeShared>, pace_secs: u64, threads: usize) {
     use tokio::time::Instant;
     let pace = Duration::from_secs(pace_secs.max(1));
     let mut deadline = Instant::now();
     loop {
-        if let Err(e) = shared.mine_one_block_sync().await {
+        // P1-1 (tam): zincir yoksa madencilik BASLAMAZ. `--bootnodes` ile bos veri dizininde
+        // baslayan bir madenci once senkron olur; aksi halde kendi genesis'ini uretip agdan ayrilirdi.
+        let has_chain = { shared.chain.lock().await.has_any_blocks() };
+        if !has_chain {
+            sleep(Duration::from_secs(1)).await;
+            continue;
+        }
+        // Peer bizden ileriyse once senkron ol; geride kalmis zincirde kazmak fork uretir.
+        let local_height = { shared.chain.lock().await.state.height };
+        let best_known = shared.best_known_height.load(Ordering::Relaxed);
+        if local_height < best_known {
+            sleep(Duration::from_secs(1)).await;
+            continue;
+        }
+        if let Err(e) = shared.mine_one_block_with_threads(threads).await {
             eprintln!("[miner] warning: {e}");
             sleep(Duration::from_secs(2)).await;
             deadline = Instant::now();

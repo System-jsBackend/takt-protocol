@@ -839,7 +839,7 @@ checksum = "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb"
 
 [[package]]
 name = "takt-core"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "bech32",
  "fips204",
@@ -853,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "takt-node"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "axum",
  "chrono",

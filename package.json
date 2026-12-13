@@ -1,6 +1,6 @@
 {
   "name": "takt-protocol",
-  "version": "1.0.0",
+  "version": "1.4.0",
   "private": true,
   "description": "Takt (TAKT) — Post-Quantum Decentralized Currency & AI-to-AI Streaming Payment Protocol",
   "license": "MIT",
