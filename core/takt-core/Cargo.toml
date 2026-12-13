@@ -1,0 +1,16 @@
+[package]
+name = "takt-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Takt (TAKT) Post-Quantum Layer-1 state machine, canonical wire codec, ML-DSA-65 crypto, and CPU PoW"
+
+[dependencies]
+fips204 = "0.5"
+sha3 = "0.10"
+bech32 = "0.11"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+hex = "0.4"
+thiserror = "1.0"
+rand = "0.8"

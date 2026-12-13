@@ -1,0 +1,193 @@
+================================================================================
+PROJE: TAKT (TAKT) — POST-QUANTUM MERKEZİYETSİZ PARA & AI-TO-AI ÖDEME PROTOKOLÜ
+MASTER SPEC SÜRÜM: 1.3 (Üretim Seviyesi — Tam ve Kesinleşmiş Teknik Şartname)
+LİSANS: MIT (Tamamen Açık Kaynak, %100 Non-Custodial, Sıfır Arka Kapı)
+================================================================================
+
+[0. KİMLİK VE SİSTEM SABİTLERİ]
+- Protokol / Coin Adı : Takt (TAKT)
+- En Küçük Birim      : pulse (1 TAKT = 1_000_000_000_000 pulse = 10^12 pulse)
+- Adres Formatı       : "takt1" + Bech32m(SHA3-256(PublicKey))  [TAM 32 BAYT / 256-bit]
+- Zincir Kimliği      : TESTNET_CHAIN_ID = 71401 (u64) | MAINNET_CHAIN_ID = 71400 (u64)
+- Paket İsimleri      : @takt/hashchain, @takt/settlement-adapter, takt402,
+                        takt-mcp, takt-core, takt-node
+- Çakışma Kontrolü    : CoinGecko (TAKT), GitHub, npm (takt402, takt-mcp, @takt/hashchain),
+                        crates.io (takt-core, takt-node) temiz / boşta.
+
+================================================================================
+1. VİZYON VE 3 KATMANLI BİRLEŞİK MİMARİ
+================================================================================
++------------------------------------------------------------------------------+
+| KATMAN 3: AI GEÇİDİ & ÇİFT RAYLI YÖNLENDİRİCİ (TypeScript / Node.js)          |
+| - takt402 Middleware: HTTP 402 faturası, maxStepDelta CPU DoS koruması,      |
+|   idempotency önbelleği (ağ kopması koruması), closeSafetyWindowSec.        |
+| - takt-mcp Sunucusu: 5 araç (create_wallet, get_balance, open_channel,       |
+|   pay_and_fetch, close_channel).                                             |
+| - SettlementAdapter: Rail 1 (Base USDC) & Rail 2 (Takt PQ-L1).              |
++------------------------------------------------------------------------------+
+                                      |
+                                      v
++------------------------------------------------------------------------------+
+| KATMAN 2: KUANTUM-GÜVENLİ KECCAK-256 HASH-ZİNCİRİ (Pay-Per-Chunk)            |
+| - Açılış: h_N = CSPRNG(32B), h_{i-1} = keccak_256(h_i), kök = h_0.           |
+| - Akış: Her AI veri parçasında 32 baytlık h_k HTTP başlığında yollanır.      |
+| - Doğrulama: keccak_256^delta(h_k) == h_{k-delta} (<1 ms, sıfır imza yükü).  |
+| - Base EVM + Takt L1 üzerinde birebir aynı keccak_256 özeti kullanılır.      |
++------------------------------------------------------------------------------+
+                                      |
+                                      v
++------------------------------------------------------------------------------+
+| KATMAN 1: POST-QUANTUM LAYER-1 BLOKZİNCİR (Rust: takt-core + takt-node)     |
+| - İmzalar: NIST FIPS 204 (ML-DSA-65: 1952B pubkey, 3309B signature).         |
+| - Konsensüs: Saf RandomX CPU PoW (100% Fair Launch, 0 ön basım).             |
+| - Durum Makinesi: u128 bakiyeler, hesap bazlı artan nonce, deterministik     |
+|   channel_id, alıcı imzalı CloseChannel + atomik para üstü iadesi.           |
++------------------------------------------------------------------------------+
+
+================================================================================
+2. DEĞİŞMEZ KURALLAR (SYSTEM INVARIANTS)
+================================================================================
+1. SIFIR YÖNETİCİ ANAHTARI: Keyfi mint, blacklist, pause veya gizli vergi YASAKTIR.
+2. %100 NON-CUSTODIAL: Hiçbir sunucu/geçit özel anahtar saklayamaz/talep edemez.
+3. KUANTUM GÜVENLİĞİ:
+   - L1 İmzalar      : NIST FIPS 204 (ML-DSA-65)
+   - L1 Adres & Blok : SHA3-256 (tam 32 bayt — BHT çarpışma saldırısına karşı)
+   - L2 Hash-Zinciri : keccak_256 (Base EVM ile 1:1 uyum + Grover 256-bit)
+4. L1 ŞİŞME KORUMASI: Tekil AI mikro ödemeleri ASLA doğrudan L1'e yazılmaz.
+5. U128 GÜVENLİK KURALI: 100.000.000 * 10^12 = 10^20 > u64::MAX olduğundan Rust
+   çekirdeğindeki tüm tutar/ücret alanları u128, TypeScript'te bigint olmalıdır.
+6. DİL AYRIMI:
+   - Katman 3 (takt402, takt-mcp, @takt/hashchain, web-explorer): TypeScript/Node.js
+   - Katman 1 (takt-core, takt-node): Rust
+
+================================================================================
+3. KESİN TAMSAYI KONSENSÜS MATEMATİĞİ (SIFIR FLOAT, SIFIR YAKLAŞIK DEĞER)
+================================================================================
+Tüm konsensüs hesapları yalnızca u128 / u64 tamsayı aritmetiği kullanır:
+- PULSE_PER_TAKT          : 1_000_000_000_000_u128         (10^12)
+- BLOCK_TIME_SEC          : 20_u64                         (20 saniye/blok)
+- BLOCKS_PER_YEAR         : 1_576_800_u64                  (365 * 86400 / 20)
+- HALVING_INTERVAL_BLOCKS : 6_307_200_u64                  (4 konsensüs yılı)
+- INITIAL_REWARD_PULSE    : 8_000_000_000_000_u128         (8 TAKT / blok)
+- TAIL_EMISSION_PULSE     : 300_000_000_000_u128           (0.3 TAKT / blok)
+- BASE_TX_FEE_PULSE       : 100_000_000_u128               (0.0001 TAKT)
+- FEE_BURN_BPS            : 5_000_u128                     (Taban ücretin tam %50'si)
+- CLOSE_SAFETY_WINDOW_SEC : 300_u64                        (5 dk güvenlik penceresi)
+
+Blok Ödülü Formülü (u128 tamsayı):
+  era = block_height / HALVING_INTERVAL_BLOCKS
+  halved = if era >= 128 { 0 } else { INITIAL_REWARD_PULSE >> era }
+  block_reward(h) = max(halved, TAIL_EMISSION_PULSE)
+
+Ücret Yakım Formülü (u128 tamsayı):
+  burned_fee = (tx_fee * FEE_BURN_BPS) / 10_000
+  miner_fee  = tx_fee - burned_fee
+
+================================================================================
+4. KANONİK İKİLİ İMZA ŞEMASI VE ZARF YAPISI (TS <-> RUST BİREBİR AYNI BAYTLAR)
+================================================================================
+KURAL: İkili pakette ASLA ASCII Bech32m string kullanılmaz; adresler daima
+Bech32m'den çözülmüş ham 32-baytlık SHA3-256 özeti ([u8; 32]) olarak kodlanır.
+Tüm tamsayılar Big-Endian (BE) sırasındadır.
+
+4.1. İmzalanan Önbellek Mesajı (Signing Preimage):
+  MAGIC      : "TAKT1" (5 bayt: 0x54, 0x41, 0x4b, 0x54, 0x31)
+  CHAIN_ID   : u64 BE  (8 bayt — testnet=71401, mainnet=71400; çapraz ağ replay engeli)
+  TX_TYPE    : u8      (1 bayt — 0x01..0x04)
+  NONCE      : u64 BE  (8 bayt — imzalayan hesabın artan sıra numarası; 0'dan başlar)
+  PAYLOAD    : Aşağıdaki sabit alan sırası:
+
+  [0x01] Transfer:
+    sender_hash32    : [u8; 32]
+    recipient_hash32 : [u8; 32]
+    amount           : u128 BE (16 bayt)
+    fee              : u128 BE (16 bayt)
+
+  [0x02] OpenChannel:
+    sender_hash32    : [u8; 32]
+    recipient_hash32 : [u8; 32]
+    deposit          : u128 BE (16 bayt)
+    root_hash        : [u8; 32]  (h_0)
+    max_steps        : u32 BE  (4 bayt)
+    unit_price       : u128 BE (16 bayt)
+    expires_at       : u64 BE  (8 bayt)
+    fee              : u128 BE (16 bayt)
+
+  [0x03] CloseChannel (Yalnızca recipient tarafından imzalanır):
+    channel_id       : [u8; 32]
+    final_preimage   : [u8; 32]  (h_k)
+    steps            : u32 BE  (4 bayt)
+    fee              : u128 BE (16 bayt)
+
+  [0x04] RefundChannel (Yalnızca expires_at sonrasında sender tarafından imzalanır):
+    channel_id       : [u8; 32]
+    fee              : u128 BE (16 bayt)
+
+4.2. Ağ / İşlem Zarfı (Transaction Envelope — Public Key Taşıma Kuralı):
+  Her işlem ağda şu zarfla taşınır:
+  - signing_payload : yukarıdaki alanlar
+  - public_key      : [u8; 1952] (ham ML-DSA-65 genel anahtar)
+  - signature       : [u8; 3309] (ham ML-DSA-65 imza)
+  Doğrulama:
+  1) SHA3-256(public_key) == expected_signer_hash32 (0x01/0x02/0x04'te sender, 0x03'te recipient)
+  2) tx.nonce == account[expected_signer_hash32].nonce (sonra nonce += 1)
+  3) ML-DSA-65.verify(signature, signing_preimage, public_key) == true
+
+4.3. Deterministik Channel ID Türetimi:
+  channel_id = SHA3-256(
+    "TAKT_CH" (7B) || chain_id (u64 BE) || sender_hash32 (32B) ||
+    recipient_hash32 (32B) || nonce (u64 BE) || root_hash (32B)
+  )
+
+================================================================================
+5. MONOREPO KLASÖR YAPISI VE ARAYÜZLER
+================================================================================
+takt-protocol/
+├── packages/
+│   ├── hashchain/            # TS (@takt/hashchain): keccak_256 N-adımlı zincir
+│   ├── settlement-adapter/   # TS (@takt/settlement-adapter): 32B Bech32m, binary codec,
+│   │                         #    MockTaktL1Adapter (SQLite + nonce) & BaseUsdcAdapter
+│   ├── takt402/              # TS (takt402): HTTP 402 + maxStepDelta + idempotency cache
+│   └── takt-mcp/             # TS (takt-mcp): Resmi MCP SDK ile 5 araç
+├── core/
+│   ├── takt-core/            # RUST: ML-DSA-65 (fips204), u128 SM, binary codec, SHA3/Keccak
+│   └── takt-node/            # RUST: libp2p, RandomX PoW, RocksDB/Sled, JSON-RPC API
+├── apps/
+│   ├── demo-provider-agent/  # Örnek satıcı AI ajanı (takt402 korumalı API)
+│   ├── demo-client-agent/    # Örnek alıcı AI ajanı (50 parçalık akış demosu)
+│   └── web-explorer/         # Canlı blok, kanal ve AI-to-AI akış gezgini
+└── docs/
+    └── MASTER_SPEC_v1.3.txt  # Tek doğruluk kaynağı
+
+5.1 HTTP 402 Başlık Standardı (Katman 3)
+- 402 Yanıtı : X-TAKT-Protocol: v1 | X-TAKT-Rails: takt-l1, base-usdc |
+               X-TAKT-Recipient: takt1... | X-TAKT-Unit-Price: <pulse> |
+               X-TAKT-Channel-Min-Deposit: <pulse> | X-TAKT-Max-Step-Delta: <n>
+- İstek      : X-TAKT-Channel-Id: <32B hex> | X-TAKT-Rail: takt-l1 |
+               X-TAKT-Step: <k> | X-TAKT-Preimage: <32B hex h_k>
+
+5.2 SettlementAdapter Arayüzü (TypeScript)
+- getBalance(address), getNonce(address), getChannel(channelId)
+- transfer(params), openChannel(params), closeChannel(params), refundExpiredChannel(params)
+
+5.3 MCP Sunucusu Araçları (takt-mcp)
+- takt_create_wallet, takt_get_balance, takt_open_channel,
+  takt_pay_and_fetch, takt_close_channel
+
+================================================================================
+6. YÜRÜTME FAZLARI VE KABUL TESTLERİ
+================================================================================
+FAZ 1 (TAMAMLANDI / v1.3'E GÜNCELLENİYOR):
+- @takt/hashchain (keccak_256 <1ms), @takt/settlement-adapter (ML-DSA-65, 32B takt1,
+  binary codec, nonce, deterministik channelId), takt402 (DoS + idempotency),
+  takt-mcp (5 araç), 50 parçalık E2E demo.
+
+FAZ 2: Post-Quantum Layer-1 Çekirdek (Rust: takt-core + takt-node)
+- [ ] Rust binary codec çıktısı TS encode*Binary ile bayt-bayt eşleşiyor (test vektörü).
+- [ ] Sahte ML-DSA-65, yanlış chain_id, eski nonce ve çift harcama reddediliyor.
+- [ ] RandomX PoW blok üretimi (20 sn hedef), u128 ödül/yarılanma/yakım geçiyor.
+- [ ] 2+ düğüm (vds1, vds2) arasında libp2p blok senkronizasyonu çalışıyor.
+
+FAZ 3: Birleşme, Explorer (labs.aifast.com.tr) ve Halka Açık Testnet
+- [ ] RealTaktL1Adapter JSON-RPC bağlantısı + Web Explorer + fuzz/DoS testleri.
+================================================================================

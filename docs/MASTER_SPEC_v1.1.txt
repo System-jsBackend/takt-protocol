@@ -1,0 +1,125 @@
+================================================================================
+PROJE: TAKT (TAKT) — POST-QUANTUM MERKEZİYETSİZ PARA & AI-TO-AI ÖDEME PROTOKOLÜ
+MASTER SPEC SÜRÜM: 1.1 (AI Ajanları İçin Doğrudan Yürütülebilir Teknik Şartname)
+LİSANS: MIT (Tamamen Açık Kaynak, %100 Non-Custodial, Sıfır Arka Kapı)
+================================================================================
+
+[0. KİMLİK VE İSİM DOĞRULAMA]
+- Protokol / Coin Adı : Takt (TAKT)
+- En Küçük Birim      : pulse (1 TAKT = 10^12 pulse, 12 ondalık)
+- Adres Formatı       : "takt1" + Bech32m(SHA3-256(PublicKey)[0..20])
+- Paket İsimleri      : takt402, takt-mcp, @takt/hashchain, takt-core, takt-node
+- Çakışma Kontrolü    : CoinGecko (TAKT) temiz, GitHub (takt protocol) temiz,
+                        npm (takt402, takt-mcp, @takt/hashchain) boşta,
+                        crates.io (takt-core, takt-node) boşta.
+
+================================================================================
+1. VİZYON VE TEMEL YENİLİK
+================================================================================
+1. Kuantum Tehdidi: ECDSA/secp256k1 cüzdanlar Shor algoritmasına karşı savunmasızdır.
+2. Yapay Zeka Ekonomisi: AI ajanları kredi kartı kullanamaz; klasik L1 zincirleri
+   yavaştır ve ML-DSA-65 imzaları (~5.2 KB) mikro ödemelerde zinciri şişirir.
+
+ÇÖZÜM (3 KATMANLI BİRLEŞİK MİMARİ):
+- İnsanlar için kuantum-dirençli, sansüre dayanıklı, öngörülebilir arzlı dijital para.
+- AI ajanları için 32 baytlık SHA3-256 Hash-Zinciri ile milisaniyede çalışan
+  "parçalı akışlı" (pay-per-chunk) mikro ödeme kanalı.
+- Çift Raylı Takas (Dual-Rail): Rail 1 (Base USDC) + Rail 2 (Takt PQ-L1).
+
+================================================================================
+2. DEĞİŞMEZ KURALLAR (SYSTEM INVARIANTS)
+================================================================================
+1. SIFIR YÖNETİCİ ANAHTARI: Keyfi coin basma (mint), cüzdan dondurma (blacklist),
+   ağı durdurma (pause) veya gizli vergi YASAKTIR.
+2. %100 NON-CUSTODIAL: Hiçbir sunucu/geçit özel anahtar saklayamaz/talep edemez.
+3. KUANTUM GÜVENLİĞİ:
+   - L1 İmzalar: NIST FIPS 204 (ML-DSA-65 / CRYSTALS-Dilithium)
+   - Hash & L2 Mikro Ödeme: SHA3-256 (Keccak)
+   - Adres: "takt1" + Bech32m(SHA3-256(PublicKey)[0..20])
+4. L1 ŞİŞME KORUMASI: Tekil AI mikro ödemeleri ASLA L1'e yazılmaz; L1'e sadece
+   OpenChannel, CloseChannel (alıcı ML-DSA-65 imzalı) ve RefundChannel yazılır.
+5. U128 GÜVENLİK KURALI: 100.000.000 * 10^12 = 10^20 değeri u64::MAX sınırını
+   aştığı için Rust çekirdeğindeki tüm tutar alanları u128, TS'de bigint olmalıdır.
+6. DİL AYRIMI:
+   - Katman 3 (takt402, takt-mcp, @takt/hashchain, web-explorer): TypeScript / Node.js
+   - Katman 1 (takt-core, takt-node): Rust
+
+================================================================================
+3. TOKENOMICS VE KONSENSÜS
+================================================================================
+- Ana Emisyon   : 100.000.000 TAKT (12-16 yılda azalan eğri, 0 gizli ön basım)
+- Ondalık       : 12 ondalık (1 TAKT = 1.000.000.000.000 pulse)
+- Kuyruk & Yakım: Ana dağıtımdan sonra ağ güvenliği için yıllık ~%0.5 sabit
+                  kuyruk emisyonu + L1/Hub işlem ücretlerinin bir kısmı kalıcı yakılır.
+- Konsensüs     : Adil Başlangıç (0 ön basım) için ilk dağıtım CPU PoW (RandomX),
+                  ardından sabit blok yüksekliğinde 2-3 sn kesinlikli BFT PoS +
+                  Yönlendirici Hub Stake modeline deterministik geçiş.
+
+================================================================================
+4. MONOREPO KLASÖR YAPISI
+================================================================================
+takt-protocol/
+├── packages/
+│   ├── hashchain/            # TS: SHA3-256 hash-zinciri üretici & doğrulayıcı
+│   ├── settlement-adapter/   # TS: Rail 1 (Base USDC) & Rail 2 (Takt L1) adaptörü
+│   ├── takt402/              # TS: Express/Fastify/Fetch için HTTP 402 geçidi
+│   └── takt-mcp/             # TS: Claude/Antigravity/Cursor için MCP sunucusu
+├── core/
+│   ├── takt-core/            # RUST: ML-DSA-65, u128 SM, Kanal kuralları, SHA3-256
+│   └── takt-node/            # RUST: libp2p, konsensüs, RocksDB/Sled, JSON-RPC
+├── apps/
+│   ├── demo-provider-agent/  # Örnek satıcı AI ajanı (takt402 korumalı API)
+│   ├── demo-client-agent/    # Örnek alıcı AI ajanı (otomatik ödeme yapan)
+│   └── web-explorer/         # Canlı blok, kanal ve AI-to-AI akış gezgini
+└── docs/
+    └── MASTER_SPEC.md        # Protokol spesifikasyonu
+
+================================================================================
+5. PROTOKOL VERİ YAPILARI
+================================================================================
+5.1 HTTP 402 Başlık Standardı (Katman 3)
+- 402 Yanıtı : X-TAKT-Protocol: v1 | X-TAKT-Rails: takt-l1, base-usdc |
+               X-TAKT-Recipient: takt1... | X-TAKT-Unit-Price: <pulse> |
+               X-TAKT-Channel-Min-Deposit: <pulse>
+- İstek      : X-TAKT-Channel-Id: <32-byte-hex> | X-TAKT-Rail: takt-l1 |
+               X-TAKT-Step: <k> | X-TAKT-Preimage: <32-byte-hex-h_k>
+
+5.2 Rust Çekirdek İşlem Tipleri (takt-core)
+enum TxPayload {
+  Transfer { to: Address, amount: u128 },
+  OpenChannel { recipient: Address, deposit: u128, root_hash: [u8; 32],
+                max_steps: u32, unit_price: u128, expires_at: u64 },
+  CloseChannel { channel_id: [u8; 32], final_preimage: [u8; 32], steps: u32 },
+    // Zorunlu Kural: CloseChannel sadece kanalın recipient adresi tarafından
+    // ML-DSA-65 ile imzalandığında geçerlidir (front-running koruması).
+  RefundChannel { channel_id: [u8; 32] },
+  StakeRouter { amount: u128 },
+}
+
+================================================================================
+6. YÜRÜTME FAZLARI VE KABUL TESTLERİ
+================================================================================
+FAZ 1 (ÖNCELİK 1): Çalışan takt402 + @takt/hashchain + takt-mcp + Simülatör (TS)
+- [ ] 1.000 adımlı SHA3-256 hash-zinciri doğrulaması ortalama < 1 ms.
+- [ ] Geçersiz veya eski adım (replay) preimage 402/403 ile reddediliyor.
+- [ ] Ajan A ile Ajan B arasında 50 parçalık ödeme tek açılış/kapanışla bitiyor.
+
+FAZ 2: Post-Quantum Layer-1 Çekirdek (Rust: takt-core + takt-node)
+- [ ] Sahte ML-DSA-65 imzalı işlem mempool'da reddediliyor.
+- [ ] Çift harcama, u128 taşması ve aynı kanalın 2 kez kapatılması engelleniyor.
+- [ ] CloseChannel sadece recipient imzasıyla; RefundChannel sadece süre sonrası
+      sender imzasıyla çalışıyor.
+- [ ] Çoklu düğüm arasında blok senkronizasyonu ve kesinlik çalışıyor.
+
+FAZ 3: Birleşme, Explorer (labs.aifast.com.tr) ve Halka Açık Testnet
+- [ ] RealTaktL1Adapter entegrasyonu + canlı Web Explorer + fuzz/DoS testleri.
+
+================================================================================
+7. GÜVENLİK VE YASAKLAR LİSTESİ
+================================================================================
+- Kendi kriptografik primitifini ASLA yazma (@noble/hashes, @noble/post-quantum,
+  Rust sha3, fips204/pqcrypto kullan).
+- Math.random() YASAKTIR; yalnızca CSPRNG (crypto.getRandomValues / OsRng).
+- Secret key loglara, hata mesajlarına veya ağ paketlerine ASLA yazdırılmaz.
+- L1 çekirdeği kesinlikle Rust ile yazılır; tutarlarda u64 kullanmak YASAKTIR (u128).
+================================================================================

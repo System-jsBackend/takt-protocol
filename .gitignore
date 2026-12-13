@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.db
+*.sqlite
+*.log
+*.key
+.env
+core/target/
+core/bin/
+takt-data/
+takt-testnet/

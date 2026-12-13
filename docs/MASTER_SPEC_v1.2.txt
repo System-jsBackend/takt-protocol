@@ -1,0 +1,71 @@
+================================================================================
+PROJE: TAKT (TAKT) — POST-QUANTUM MERKEZİYETSİZ PARA & AI-TO-AI ÖDEME PROTOKOLÜ
+MASTER SPEC SÜRÜM: 1.2 (Üretim Seviyesi Kesinleştirilmiş Teknik Şartname)
+LİSANS: MIT (Tamamen Açık Kaynak, %100 Non-Custodial, Sıfır Arka Kapı)
+================================================================================
+
+[0. KİMLİK VE İSİM DOĞRULAMA]
+- Protokol / Coin Adı : Takt (TAKT)
+- En Küçük Birim      : pulse (1 TAKT = 10^12 pulse, 12 ondalık)
+- Adres Formatı       : "takt1" + Bech32m(SHA3-256(PublicKey))  [TAM 32 BAYT / 256-bit]
+- Paket İsimleri      : takt402, takt-mcp, @takt/hashchain, takt-core, takt-node
+- Çakışma Kontrolü    : CoinGecko (TAKT), GitHub, npm (takt402, takt-mcp, @takt/hashchain),
+                        crates.io (takt-core, takt-node) temiz / boşta.
+
+================================================================================
+1. VİZYON VE TEMEL YENİLİK
+================================================================================
+1. Kuantum Tehdidi: ECDSA/secp256k1 cüzdanlar Shor algoritmasına karşı savunmasızdır.
+2. Yapay Zeka Ekonomisi: AI ajanları kredi kartı kullanamaz; ML-DSA-65 imzaları (~5.2 KB)
+   mikro ödemelerde blokzinciri şişirir.
+
+ÇÖZÜM (3 KATMANLI BİRLEŞİK MİMARİ):
+- İnsanlar için kuantum-dirençli, adil kazılabilir, sansüre dayanıklı dijital para.
+- AI ajanları için 32 baytlık keccak_256 Hash-Zinciri ile mikrosaniyede çalışan
+  "parçalı akışlı" (pay-per-chunk) ödeme kanalı.
+- Çift Raylı Takas (Dual-Rail): Rail 1 (Base USDC) + Rail 2 (Takt PQ-L1).
+
+================================================================================
+2. DEĞİŞMEZ KURALLAR (SYSTEM INVARIANTS)
+================================================================================
+1. SIFIR YÖNETİCİ ANAHTARI: Keyfi mint, blacklist, pause veya gizli vergi YASAKTIR.
+2. %100 NON-CUSTODIAL: Hiçbir sunucu/geçit özel anahtar saklayamaz/talep edemez.
+3. KUANTUM GÜVENLİĞİ (v1.2):
+   - L1 İmzalar: NIST FIPS 204 (ML-DSA-65 / CRYSTALS-Dilithium)
+   - L1 Blok & Adres Özeti: SHA3-256 (tam 32 bayt — BHT çarpışma saldırısı engeli)
+   - L2 Hash-Zinciri: keccak_256 (Base EVM ile 1:1 yerel uyum + Grover'a 256-bit)
+   - Adres Formatı: "takt1" + Bech32m(SHA3-256(PublicKey)) [32 bayt]
+4. L1 ŞİŞME KORUMASI: Tekil AI mikro ödemeleri ASLA L1'e yazılmaz.
+5. U128 GÜVENLİK KURALI: Tüm tutarlar Rust'ta u128, TypeScript'te bigint olmalıdır.
+6. KANONİK İKİLİ SERİLEŞTİRME (TS <-> RUST):
+   JSON.stringify ile imzalama YASAKTIR. Tüm imzalanan mesajlar sabit alan sırası,
+   Big-Endian u128 (16B) / u64 (8B) / u32 (4B), 32B ham hash ve 2B uzunluk önekli
+   ASCII adreslerle deterministic binary formatta kodlanır.
+7. TARAFLAR ARASI GÜVENLİK (takt402 & Kanal):
+   - CPU DoS Koruması: İstek başına max adım farkı (maxStepDelta) sınırlandırılır.
+   - Idempotency Önbelleği: Ağ kopmasında aynı (channelId, step, preimage) tekrarı
+     önbellekten yanıtlanır; oyuncunun parası yanmaz.
+   - Güvenlik Penceresi & Para Üstü: CloseChannel alıcı imzasıyla spent tutarını
+     alıcıya, (deposit - spent) para üstünü atomik olarak gönderene iade eder.
+     takt402 kanal bitimine CLOSE_SAFETY_WINDOW_SEC kala yeni parça kabul etmez.
+
+================================================================================
+3. TOKENOMICS VE KONSENSÜS (SAF RANDOMX PoW — FAIR LAUNCH)
+================================================================================
+- Ana Emisyon   : 100.000.000 TAKT (12-16 yılda azalan eğri, 0 gizli ön basım)
+- Ondalık       : 12 ondalık (1 TAKT = 1.000.000.000.000 pulse)
+- Kuyruk & Yakım: Ana dağıtımdan sonra yıllık ~%0.5 sabit düşük kuyruk emisyonu
+                  + L1 işlem ücretlerinin bir kısmı kalıcı yakılır.
+- Konsensüs     : v1 çekirdeğinde TEK konsensüs: CPU-dostu RandomX PoW (~20 sn blok,
+                  %100 Fair Launch, GPU/FPGA dirençli). L2 hash-zinciri AI ödemelerini
+                  zaten <1 ms'de yaptığı için L1 blok süresi AI akışını yavaşlatmaz.
+
+================================================================================
+4. GÜVENLİK VE YASAKLAR LİSTESİ
+================================================================================
+- Yalnızca denetlenmiş kütüphaneler (@noble/hashes, @noble/post-quantum, @scure/base,
+  Rust sha3, fips204/pqcrypto).
+- Math.random() YASAKTIR; yalnızca CSPRNG (crypto.getRandomValues / OsRng).
+- Secret key loglara veya ağ paketlerine ASLA yazdırılmaz.
+- L1 çekirdeği Rust ile yazılır; tutarlarda u64 kullanmak YASAKTIR (u128).
+================================================================================

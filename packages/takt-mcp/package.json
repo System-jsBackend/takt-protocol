@@ -1,0 +1,26 @@
+{
+  "name": "takt-mcp",
+  "version": "1.0.0",
+  "type": "module",
+  "bin": {
+    "takt-mcp": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test --import tsx test/mcp.test.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "@takt/hashchain": "*",
+    "@takt/settlement-adapter": "*",
+    "zod": "^4.0.0"
+  }
+}

@@ -1,0 +1,893 @@
+use crate::constants::{
+    compute_block_reward_pulse, compute_fee_split, BASE_TX_FEE_PULSE, LWMA_WINDOW,
+    PULSE_PER_TAKT, TESTNET_CHAIN_ID,
+};
+use crate::crypto::{
+    derive_address_from_pubkey, keccak_256, sha3_256, verify_keccak_chain, verify_signature,
+};
+use crate::pow::{eval_takt_rx_pow, hash_meets_difficulty, next_difficulty};
+use crate::wire::{decode_hex32, derive_channel_id, SignedTransaction, TxPayload, WireError};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum StateError {
+    #[error("wire error: {0}")]
+    Wire(#[from] WireError),
+    #[error("wrong chain_id: expected {expected}, got {got}")]
+    WrongChainId { expected: u64, got: u64 },
+    #[error("fee {0} below BASE_TX_FEE_PULSE")]
+    FeeTooLow(u128),
+    #[error("invalid public key or signer address mismatch")]
+    SignerMismatch,
+    #[error("invalid ML-DSA-65 signature")]
+    InvalidSignature,
+    #[error("invalid nonce: expected {expected}, got {got}")]
+    InvalidNonce { expected: u64, got: u64 },
+    #[error("insufficient balance: have {have}, need {need}")]
+    InsufficientBalance { have: u128, need: u128 },
+    #[error("invalid transaction parameters: {0}")]
+    InvalidTx(String),
+    #[error("channel not found: {0}")]
+    ChannelNotFound(String),
+    #[error("channel is not OPEN")]
+    ChannelNotOpen,
+    #[error("hashchain verification failed")]
+    InvalidHashchainProof,
+    #[error("block validation error: {0}")]
+    InvalidBlock(String),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AccountState {
+    pub balance_pulse: u128,
+    pub nonce: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ChannelStatus {
+    OPEN,
+    CLOSED,
+    REFUNDED,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelState {
+    pub channel_id: String,
+    pub sender: String,
+    pub recipient: String,
+    pub deposit_pulse: u128,
+    pub root_hash_hex: String,
+    pub max_steps: u32,
+    pub unit_price_pulse: u128,
+    pub expires_at: u64,
+    pub status: ChannelStatus,
+    pub settled_amount_pulse: u128,
+    pub steps_settled: u32,
+    pub opened_height: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlockHeader {
+    pub height: u64,
+    pub chain_id: u64,
+    pub prev_hash: String,
+    pub tx_root: String,
+    pub state_root: String,
+    pub timestamp: u64,
+    pub difficulty: u64,
+    pub nonce: u64,
+    pub miner_address: String,
+    pub reward_pulse: String,
+    pub burned_pulse: String,
+}
+
+impl BlockHeader {
+    pub fn pow_input_bytes(&self) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&self.chain_id.to_be_bytes());
+        buf.extend_from_slice(&self.height.to_be_bytes());
+        buf.extend_from_slice(self.prev_hash.as_bytes());
+        buf.extend_from_slice(self.tx_root.as_bytes());
+        buf.extend_from_slice(&self.timestamp.to_be_bytes());
+        buf.extend_from_slice(&self.difficulty.to_be_bytes());
+        buf.extend_from_slice(self.miner_address.as_bytes());
+        buf
+    }
+
+    pub fn pow_hash(&self) -> [u8; 32] {
+        eval_takt_rx_pow(&self.pow_input_bytes(), self.nonce)
+    }
+
+    pub fn block_hash(&self) -> [u8; 32] {
+        let mut buf = self.pow_input_bytes();
+        buf.extend_from_slice(self.state_root.as_bytes());
+        buf.extend_from_slice(&self.nonce.to_be_bytes());
+        buf.extend_from_slice(self.reward_pulse.as_bytes());
+        buf.extend_from_slice(self.burned_pulse.as_bytes());
+        sha3_256(&buf)
+    }
+
+    pub fn block_hash_hex(&self) -> String {
+        hex::encode(self.block_hash())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Block {
+    pub header: BlockHeader,
+    pub hash: String,
+    pub pow_hash: String,
+    pub txs: Vec<SignedTransaction>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChainState {
+    pub chain_id: u64,
+    pub height: u64,
+    pub tip_hash: String,
+    pub difficulty: u64,
+    pub recent_timestamps: Vec<u64>,
+    pub total_minted_pulse: u128,
+    pub total_burned_pulse: u128,
+    pub accounts: BTreeMap<String, AccountState>,
+    pub channels: BTreeMap<String, ChannelState>,
+}
+
+impl ChainState {
+    pub fn new(chain_id: u64) -> Self {
+        Self {
+            chain_id,
+            height: 0,
+            tip_hash: "00".repeat(32),
+            difficulty: 16,
+            recent_timestamps: vec![],
+            total_minted_pulse: 0,
+            total_burned_pulse: 0,
+            accounts: BTreeMap::new(),
+            channels: BTreeMap::new(),
+        }
+    }
+
+    pub fn genesis_block(chain_id: u64, miner_address: &str, timestamp: u64) -> Block {
+        // 100% Fair Launch genesis: 0 premine, zero genesis coins allocated without PoW.
+        // Only the PoW block 0 base reward (8 TAKT) is minted when mined or genesis initialized.
+        let reward = compute_block_reward_pulse(0);
+        let mut temp_state = Self::new(chain_id);
+        temp_state.accounts.insert(
+            miner_address.to_string(),
+            AccountState {
+                balance_pulse: reward,
+                nonce: 0,
+            },
+        );
+        temp_state.total_minted_pulse = reward;
+        let state_root = temp_state.compute_state_root();
+        let tx_root = hex::encode(sha3_256(b"TAKT_GENESIS_EMPTY_TXS"));
+        let mut header = BlockHeader {
+            height: 0,
+            chain_id,
+            prev_hash: "00".repeat(32),
+            tx_root,
+            state_root,
+            timestamp,
+            difficulty: 16,
+            nonce: 0,
+            miner_address: miner_address.to_string(),
+            reward_pulse: reward.to_string(),
+            burned_pulse: "0".to_string(),
+        };
+        let mut n = 0u64;
+        loop {
+            header.nonce = n;
+            let p = header.pow_hash();
+            if hash_meets_difficulty(&p, header.difficulty) {
+                let hash = header.block_hash_hex();
+                return Block {
+                    header,
+                    hash,
+                    pow_hash: hex::encode(p),
+                    txs: vec![],
+                };
+            }
+            n = n.wrapping_add(1);
+        }
+    }
+
+    pub fn compute_state_root(&self) -> String {
+        let serialized = serde_json::to_vec(&(&self.accounts, &self.channels, self.total_burned_pulse))
+            .unwrap_or_default();
+        hex::encode(sha3_256(&serialized))
+    }
+
+    pub fn get_balance(&self, address: &str) -> u128 {
+        self.accounts
+            .get(address)
+            .map(|a| a.balance_pulse)
+            .unwrap_or(0)
+    }
+
+    pub fn get_nonce(&self, address: &str) -> u64 {
+        self.accounts.get(address).map(|a| a.nonce).unwrap_or(0)
+    }
+
+    pub fn apply_tx(
+        &mut self,
+        tx: &SignedTransaction,
+        block_height: u64,
+        block_time: u64,
+    ) -> Result<(u128, u128), StateError> {
+        if tx.chain_id != self.chain_id {
+            return Err(StateError::WrongChainId {
+                expected: self.chain_id,
+                got: tx.chain_id,
+            });
+        }
+        let fee = tx.fee_pulse()?;
+        if fee < BASE_TX_FEE_PULSE {
+            return Err(StateError::FeeTooLow(fee));
+        }
+
+        let pubkey = hex::decode(tx.public_key_hex.strip_prefix("0x").unwrap_or(&tx.public_key_hex))
+            .map_err(|e| WireError::Hex(e.to_string()))?;
+        let sig = hex::decode(tx.signature_hex.strip_prefix("0x").unwrap_or(&tx.signature_hex))
+            .map_err(|e| WireError::Hex(e.to_string()))?;
+        let signer_addr =
+            derive_address_from_pubkey(&pubkey).map_err(|_| StateError::SignerMismatch)?;
+        let preimage = tx.signing_preimage()?;
+
+        if !verify_signature(&preimage, &sig, &pubkey) {
+            return Err(StateError::InvalidSignature);
+        }
+
+        let (burned, miner_fee) = compute_fee_split(fee);
+
+        match &tx.payload {
+            TxPayload::Transfer {
+                sender,
+                recipient,
+                amount_pulse,
+                ..
+            } => {
+                if &signer_addr != sender {
+                    return Err(StateError::SignerMismatch);
+                }
+                let amount = amount_pulse
+                    .parse::<u128>()
+                    .map_err(|e| WireError::Amount(e.to_string()))?;
+                if amount == 0 {
+                    return Err(StateError::InvalidTx("transfer amount must be > 0".into()));
+                }
+                let _ = crate::crypto::address_to_hash32(recipient)
+                    .map_err(|e| StateError::InvalidTx(e.to_string()))?;
+
+                let s = self.accounts.get(sender).cloned().unwrap_or_default();
+                if tx.nonce != s.nonce {
+                    return Err(StateError::InvalidNonce {
+                        expected: s.nonce,
+                        got: tx.nonce,
+                    });
+                }
+                let cost = amount
+                    .checked_add(fee)
+                    .ok_or_else(|| StateError::InvalidTx("u128 overflow".into()))?;
+                if s.balance_pulse < cost {
+                    return Err(StateError::InsufficientBalance {
+                        have: s.balance_pulse,
+                        need: cost,
+                    });
+                }
+                self.accounts.insert(
+                    sender.clone(),
+                    AccountState {
+                        balance_pulse: s.balance_pulse - cost,
+                        nonce: s.nonce + 1,
+                    },
+                );
+                let r = self.accounts.get(recipient).cloned().unwrap_or_default();
+                self.accounts.insert(
+                    recipient.clone(),
+                    AccountState {
+                        balance_pulse: r.balance_pulse.saturating_add(amount),
+                        nonce: r.nonce,
+                    },
+                );
+            }
+            TxPayload::OpenChannel {
+                sender,
+                recipient,
+                deposit_pulse,
+                root_hash_hex,
+                max_steps,
+                unit_price_pulse,
+                expires_at,
+                ..
+            } => {
+                if &signer_addr != sender {
+                    return Err(StateError::SignerMismatch);
+                }
+                if sender == recipient {
+                    return Err(StateError::InvalidTx("sender and recipient must differ".into()));
+                }
+                let _ = crate::crypto::address_to_hash32(recipient)
+                    .map_err(|e| StateError::InvalidTx(e.to_string()))?;
+                let deposit = deposit_pulse
+                    .parse::<u128>()
+                    .map_err(|e| WireError::Amount(e.to_string()))?;
+                let unit_price = unit_price_pulse
+                    .parse::<u128>()
+                    .map_err(|e| WireError::Amount(e.to_string()))?;
+                if *max_steps == 0 || unit_price == 0 || deposit == 0 {
+                    return Err(StateError::InvalidTx("invalid channel economics".into()));
+                }
+                let required = (*max_steps as u128)
+                    .checked_mul(unit_price)
+                    .ok_or_else(|| StateError::InvalidTx("channel capacity overflow".into()))?;
+                if deposit < required {
+                    return Err(StateError::InvalidTx("deposit below max_steps * unit_price".into()));
+                }
+                let root_hash = decode_hex32(root_hash_hex)?;
+                let ch_id_bytes =
+                    derive_channel_id(self.chain_id, sender, recipient, tx.nonce, &root_hash)?;
+                let ch_id = hex::encode(ch_id_bytes);
+                if self.channels.contains_key(&ch_id) {
+                    return Err(StateError::InvalidTx("channelId already exists".into()));
+                }
+
+                let s = self.accounts.get(sender).cloned().unwrap_or_default();
+                if tx.nonce != s.nonce {
+                    return Err(StateError::InvalidNonce {
+                        expected: s.nonce,
+                        got: tx.nonce,
+                    });
+                }
+                let cost = deposit
+                    .checked_add(fee)
+                    .ok_or_else(|| StateError::InvalidTx("u128 overflow".into()))?;
+                if s.balance_pulse < cost {
+                    return Err(StateError::InsufficientBalance {
+                        have: s.balance_pulse,
+                        need: cost,
+                    });
+                }
+                self.accounts.insert(
+                    sender.clone(),
+                    AccountState {
+                        balance_pulse: s.balance_pulse - cost,
+                        nonce: s.nonce + 1,
+                    },
+                );
+                self.channels.insert(
+                    ch_id.clone(),
+                    ChannelState {
+                        channel_id: ch_id,
+                        sender: sender.clone(),
+                        recipient: recipient.clone(),
+                        deposit_pulse: deposit,
+                        root_hash_hex: hex::encode(root_hash),
+                        max_steps: *max_steps,
+                        unit_price_pulse: unit_price,
+                        expires_at: *expires_at,
+                        status: ChannelStatus::OPEN,
+                        settled_amount_pulse: 0,
+                        steps_settled: 0,
+                        opened_height: block_height,
+                    },
+                );
+            }
+            TxPayload::CloseChannel {
+                channel_id_hex,
+                final_preimage_hex,
+                steps,
+                ..
+            } => {
+                let ch_id = hex::encode(decode_hex32(channel_id_hex)?);
+                let ch = self
+                    .channels
+                    .get(&ch_id)
+                    .cloned()
+                    .ok_or_else(|| StateError::ChannelNotFound(ch_id.clone()))?;
+                if ch.status != ChannelStatus::OPEN {
+                    return Err(StateError::ChannelNotOpen);
+                }
+                if signer_addr != ch.recipient {
+                    return Err(StateError::SignerMismatch);
+                }
+                if *steps == 0 || *steps > ch.max_steps {
+                    return Err(StateError::InvalidTx("invalid steps count".into()));
+                }
+
+                let r = self.accounts.get(&ch.recipient).cloned().unwrap_or_default();
+                if tx.nonce != r.nonce {
+                    return Err(StateError::InvalidNonce {
+                        expected: r.nonce,
+                        got: tx.nonce,
+                    });
+                }
+
+                let root_bytes = decode_hex32(&ch.root_hash_hex)?;
+                let preimage_bytes = decode_hex32(final_preimage_hex)?;
+                if !verify_keccak_chain(&root_bytes, &preimage_bytes, *steps) {
+                    return Err(StateError::InvalidHashchainProof);
+                }
+
+                let raw_due = (*steps as u128).saturating_mul(ch.unit_price_pulse);
+                let settled = raw_due.min(ch.deposit_pulse);
+                let change = ch.deposit_pulse - settled;
+
+                if r.balance_pulse.saturating_add(settled) < fee {
+                    return Err(StateError::InsufficientBalance {
+                        have: r.balance_pulse.saturating_add(settled),
+                        need: fee,
+                    });
+                }
+
+                self.accounts.insert(
+                    ch.recipient.clone(),
+                    AccountState {
+                        balance_pulse: r.balance_pulse + settled - fee,
+                        nonce: r.nonce + 1,
+                    },
+                );
+                if change > 0 {
+                    let s = self.accounts.get(&ch.sender).cloned().unwrap_or_default();
+                    self.accounts.insert(
+                        ch.sender.clone(),
+                        AccountState {
+                            balance_pulse: s.balance_pulse.saturating_add(change),
+                            nonce: s.nonce,
+                        },
+                    );
+                }
+
+                let mut closed_ch = ch;
+                closed_ch.status = ChannelStatus::CLOSED;
+                closed_ch.settled_amount_pulse = settled;
+                closed_ch.steps_settled = *steps;
+                self.channels.insert(ch_id, closed_ch);
+            }
+            TxPayload::RefundChannel { channel_id_hex, .. } => {
+                let ch_id = hex::encode(decode_hex32(channel_id_hex)?);
+                let ch = self
+                    .channels
+                    .get(&ch_id)
+                    .cloned()
+                    .ok_or_else(|| StateError::ChannelNotFound(ch_id.clone()))?;
+                if ch.status != ChannelStatus::OPEN {
+                    return Err(StateError::ChannelNotOpen);
+                }
+                if signer_addr != ch.sender {
+                    return Err(StateError::SignerMismatch);
+                }
+                if block_time < ch.expires_at {
+                    return Err(StateError::InvalidTx("channel has not expired yet".into()));
+                }
+                let s = self.accounts.get(&ch.sender).cloned().unwrap_or_default();
+                if tx.nonce != s.nonce {
+                    return Err(StateError::InvalidNonce {
+                        expected: s.nonce,
+                        got: tx.nonce,
+                    });
+                }
+                if s.balance_pulse.saturating_add(ch.deposit_pulse) < fee {
+                    return Err(StateError::InsufficientBalance {
+                        have: s.balance_pulse.saturating_add(ch.deposit_pulse),
+                        need: fee,
+                    });
+                }
+                self.accounts.insert(
+                    ch.sender.clone(),
+                    AccountState {
+                        balance_pulse: s.balance_pulse + ch.deposit_pulse - fee,
+                        nonce: s.nonce + 1,
+                    },
+                );
+                let mut refunded_ch = ch;
+                refunded_ch.status = ChannelStatus::REFUNDED;
+                self.channels.insert(ch_id, refunded_ch);
+            }
+        }
+
+        self.total_burned_pulse = self.total_burned_pulse.saturating_add(burned);
+        Ok((burned, miner_fee))
+    }
+
+    pub fn compute_tx_root(txs: &[SignedTransaction]) -> Result<String, StateError> {
+        if txs.is_empty() {
+            return Ok(hex::encode(sha3_256(b"TAKT_EMPTY_TXS")));
+        }
+        let mut buf = Vec::with_capacity(txs.len() * 32);
+        for tx in txs {
+            buf.extend_from_slice(&tx.tx_hash()?);
+        }
+        Ok(hex::encode(sha3_256(&buf)))
+    }
+
+    pub fn build_candidate_block(
+        &self,
+        miner_address: &str,
+        txs: Vec<SignedTransaction>,
+        timestamp: u64,
+    ) -> Result<(Block, Self), StateError> {
+        let mut next = self.clone();
+        let next_height = if self.height == 0 && self.tip_hash == "00".repeat(32) {
+            0
+        } else {
+            self.height + 1
+        };
+
+        let mut accepted = Vec::new();
+        let mut total_burned = 0u128;
+        let mut total_miner_fees = 0u128;
+        for tx in txs {
+            let mut snapshot = next.clone();
+            if let Ok((b, mf)) = snapshot.apply_tx(&tx, next_height, timestamp) {
+                next = snapshot;
+                total_burned = total_burned.saturating_add(b);
+                total_miner_fees = total_miner_fees.saturating_add(mf);
+                accepted.push(tx);
+            }
+        }
+
+        let base_reward = compute_block_reward_pulse(next_height);
+        let miner_total = base_reward.saturating_add(total_miner_fees);
+        let m = next.accounts.get(miner_address).cloned().unwrap_or_default();
+        next.accounts.insert(
+            miner_address.to_string(),
+            AccountState {
+                balance_pulse: m.balance_pulse.saturating_add(miner_total),
+                nonce: m.nonce,
+            },
+        );
+        next.total_minted_pulse = next.total_minted_pulse.saturating_add(base_reward);
+
+        let expected_diff = if next_height == 0 {
+            16
+        } else {
+            next_difficulty(self.difficulty, &self.recent_timestamps)
+        };
+        let tx_root = Self::compute_tx_root(&accepted)?;
+        let state_root = next.compute_state_root();
+        let header = BlockHeader {
+            height: next_height,
+            chain_id: self.chain_id,
+            prev_hash: self.tip_hash.clone(),
+            tx_root,
+            state_root,
+            timestamp,
+            difficulty: expected_diff,
+            nonce: 0,
+            miner_address: miner_address.to_string(),
+            reward_pulse: base_reward.to_string(),
+            burned_pulse: total_burned.to_string(),
+        };
+
+        let block = Block {
+            hash: header.block_hash_hex(),
+            pow_hash: hex::encode(header.pow_hash()),
+            header,
+            txs: accepted,
+        };
+        Ok((block, next))
+    }
+
+    pub fn apply_block(&mut self, block: &Block) -> Result<(), StateError> {
+        let is_genesis = self.height == 0 && self.tip_hash == "00".repeat(32);
+        let expected_height = if is_genesis { 0 } else { self.height + 1 };
+        if block.header.height != expected_height {
+            return Err(StateError::InvalidBlock(format!(
+                "expected height {expected_height}, got {}",
+                block.header.height
+            )));
+        }
+        if block.header.chain_id != self.chain_id {
+            return Err(StateError::InvalidBlock("wrong block chain_id".into()));
+        }
+        if block.header.prev_hash != self.tip_hash {
+            return Err(StateError::InvalidBlock("prev_hash mismatch".into()));
+        }
+
+        let p = block.header.pow_hash();
+        if !hash_meets_difficulty(&p, block.header.difficulty) {
+            return Err(StateError::InvalidBlock("PoW target not met".into()));
+        }
+        if hex::encode(p) != block.pow_hash || block.header.block_hash_hex() != block.hash {
+            return Err(StateError::InvalidBlock("block hash mismatch".into()));
+        }
+        let _ = crate::crypto::address_to_hash32(&block.header.miner_address)
+            .map_err(|_| StateError::InvalidBlock("invalid miner takt1 address".into()))?;
+
+        let mut next = self.clone();
+        let mut burned_sum = 0u128;
+        let mut miner_fees = 0u128;
+        for tx in &block.txs {
+            let (b, mf) = next.apply_tx(tx, block.header.height, block.header.timestamp)?;
+            burned_sum = burned_sum.saturating_add(b);
+            miner_fees = miner_fees.saturating_add(mf);
+        }
+
+        let expected_reward = compute_block_reward_pulse(block.header.height);
+        if block.header.reward_pulse != expected_reward.to_string() {
+            return Err(StateError::InvalidBlock("reward_pulse mismatch".into()));
+        }
+        if block.header.burned_pulse != burned_sum.to_string() {
+            return Err(StateError::InvalidBlock("burned_pulse mismatch".into()));
+        }
+
+        let m = next
+            .accounts
+            .get(&block.header.miner_address)
+            .cloned()
+            .unwrap_or_default();
+        next.accounts.insert(
+            block.header.miner_address.clone(),
+            AccountState {
+                balance_pulse: m.balance_pulse.saturating_add(expected_reward).saturating_add(miner_fees),
+                nonce: m.nonce,
+            },
+        );
+        next.total_minted_pulse = next.total_minted_pulse.saturating_add(expected_reward);
+
+        let computed_state_root = next.compute_state_root();
+        if block.header.state_root != computed_state_root {
+            return Err(StateError::InvalidBlock("state_root mismatch".into()));
+        }
+
+        next.height = block.header.height;
+        next.tip_hash = block.hash.clone();
+        next.recent_timestamps.push(block.header.timestamp);
+        if next.recent_timestamps.len() > LWMA_WINDOW {
+            let excess = next.recent_timestamps.len() - LWMA_WINDOW;
+            next.recent_timestamps.drain(0..excess);
+        }
+        next.difficulty = next_difficulty(block.header.difficulty, &next.recent_timestamps);
+
+        *self = next;
+        Ok(())
+    }
+}
+
+pub fn format_takt_amount(pulse: u128) -> String {
+    let whole = pulse / PULSE_PER_TAKT;
+    let frac = pulse % PULSE_PER_TAKT;
+    format!("{whole}.{frac:012}")
+}
+
+pub fn keccak_256_hex(data: &[u8]) -> String {
+    hex::encode(keccak_256(data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::constants::TESTNET_CHAIN_ID;
+    use crate::crypto::{generate_keypair_from_seed, sign_message};
+    use crate::wire::{
+        encode_close_channel_binary, encode_open_channel_binary, encode_refund_channel_binary,
+        encode_transfer_binary,
+    };
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Vectors {
+        chain_id: String,
+        fee_pulse: String,
+        account_a: VecAccount,
+        account_b: VecAccount,
+        hash_chain: VecHashChain,
+        transfer: VecTransfer,
+        open_channel: VecOpen,
+        close_channel: VecClose,
+        refund_channel: VecRefund,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct VecAccount {
+        address: String,
+        public_key_hex: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct VecHashChain {
+        root_hash_hex: String,
+        step50_preimage_hex: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct VecTransfer {
+        nonce: String,
+        amount_pulse: String,
+        preimage_hex: String,
+        signature_hex: String,
+        tx_hash_hex: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct VecOpen {
+        nonce: String,
+        deposit_pulse: String,
+        max_steps: u32,
+        unit_price_pulse: String,
+        expires_at: u64,
+        channel_id_hex: String,
+        preimage_hex: String,
+        signature_hex: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct VecClose {
+        nonce: String,
+        steps: u32,
+        final_preimage_hex: String,
+        preimage_hex: String,
+        signature_hex: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct VecRefund {
+        nonce: String,
+        preimage_hex: String,
+        signature_hex: String,
+    }
+
+    #[test]
+    fn test_cross_language_ts_v1_3_vectors() {
+        let json_str = include_str!("../testdata/v1_3_vectors.json");
+        let v: Vectors = serde_json::from_str(json_str).unwrap();
+        let chain_id: u64 = v.chain_id.parse().unwrap();
+        let fee: u128 = v.fee_pulse.parse().unwrap();
+
+        let pk_a = hex::decode(&v.account_a.public_key_hex).unwrap();
+        let pk_b = hex::decode(&v.account_b.public_key_hex).unwrap();
+        assert_eq!(derive_address_from_pubkey(&pk_a).unwrap(), v.account_a.address);
+        assert_eq!(derive_address_from_pubkey(&pk_b).unwrap(), v.account_b.address);
+
+        let transfer_bytes = encode_transfer_binary(
+            chain_id,
+            v.transfer.nonce.parse().unwrap(),
+            &v.account_a.address,
+            &v.account_b.address,
+            v.transfer.amount_pulse.parse().unwrap(),
+            fee,
+        )
+        .unwrap();
+        assert_eq!(hex::encode(&transfer_bytes), v.transfer.preimage_hex);
+        assert_eq!(hex::encode(sha3_256(&transfer_bytes)), v.transfer.tx_hash_hex);
+        assert!(verify_signature(
+            &transfer_bytes,
+            &hex::decode(&v.transfer.signature_hex).unwrap(),
+            &pk_a
+        ));
+
+        let root_hash = decode_hex32(&v.hash_chain.root_hash_hex).unwrap();
+        let step50 = decode_hex32(&v.hash_chain.step50_preimage_hex).unwrap();
+        assert!(verify_keccak_chain(&root_hash, &step50, 50));
+
+        let open_bytes = encode_open_channel_binary(
+            chain_id,
+            v.open_channel.nonce.parse().unwrap(),
+            &v.account_a.address,
+            &v.account_b.address,
+            v.open_channel.deposit_pulse.parse().unwrap(),
+            &root_hash,
+            v.open_channel.max_steps,
+            v.open_channel.unit_price_pulse.parse().unwrap(),
+            v.open_channel.expires_at,
+            fee,
+        )
+        .unwrap();
+        assert_eq!(hex::encode(&open_bytes), v.open_channel.preimage_hex);
+        assert!(verify_signature(
+            &open_bytes,
+            &hex::decode(&v.open_channel.signature_hex).unwrap(),
+            &pk_a
+        ));
+
+        let ch_id = derive_channel_id(
+            chain_id,
+            &v.account_a.address,
+            &v.account_b.address,
+            v.open_channel.nonce.parse().unwrap(),
+            &root_hash,
+        )
+        .unwrap();
+        assert_eq!(hex::encode(ch_id), v.open_channel.channel_id_hex);
+
+        let close_bytes = encode_close_channel_binary(
+            chain_id,
+            v.close_channel.nonce.parse().unwrap(),
+            &ch_id,
+            &decode_hex32(&v.close_channel.final_preimage_hex).unwrap(),
+            v.close_channel.steps,
+            fee,
+        );
+        assert_eq!(hex::encode(&close_bytes), v.close_channel.preimage_hex);
+        assert!(verify_signature(
+            &close_bytes,
+            &hex::decode(&v.close_channel.signature_hex).unwrap(),
+            &pk_b
+        ));
+
+        let refund_bytes = encode_refund_channel_binary(
+            chain_id,
+            v.refund_channel.nonce.parse().unwrap(),
+            &ch_id,
+            fee,
+        );
+        assert_eq!(hex::encode(&refund_bytes), v.refund_channel.preimage_hex);
+        assert!(verify_signature(
+            &refund_bytes,
+            &hex::decode(&v.refund_channel.signature_hex).unwrap(),
+            &pk_a
+        ));
+    }
+
+    #[test]
+    fn test_state_machine_security_and_blocks() {
+        let miner = generate_keypair_from_seed([1u8; 32]).unwrap();
+        let buyer = generate_keypair_from_seed([2u8; 32]).unwrap();
+        let mut state = ChainState::new(TESTNET_CHAIN_ID);
+
+        let genesis = ChainState::genesis_block(TESTNET_CHAIN_ID, &miner.address, 1_700_000_000);
+        state.apply_block(&genesis).unwrap();
+        assert_eq!(state.get_balance(&miner.address), 8_000_000_000_000);
+
+        let transfer_preimage = encode_transfer_binary(
+            TESTNET_CHAIN_ID,
+            0,
+            &miner.address,
+            &buyer.address,
+            2_000_000_000_000,
+            BASE_TX_FEE_PULSE,
+        )
+        .unwrap();
+        let sig = sign_message(&transfer_preimage, &miner.secret_key).unwrap();
+        let tx = SignedTransaction {
+            chain_id: TESTNET_CHAIN_ID,
+            nonce: 0,
+            payload: TxPayload::Transfer {
+                sender: miner.address.clone(),
+                recipient: buyer.address.clone(),
+                amount_pulse: "2000000000000".into(),
+                fee_pulse: BASE_TX_FEE_PULSE.to_string(),
+            },
+            public_key_hex: hex::encode(miner.public_key),
+            signature_hex: hex::encode(sig),
+        };
+
+        // Wrong chain_id must fail
+        let mut bad_chain_tx = tx.clone();
+        bad_chain_tx.chain_id = 999;
+        assert!(state.apply_tx(&bad_chain_tx, 1, 1_700_000_020).is_err());
+
+        // Forged signature must fail
+        let mut forged_tx = tx.clone();
+        let mut s_bytes = sig;
+        s_bytes[0] ^= 0xff;
+        forged_tx.signature_hex = hex::encode(s_bytes);
+        assert!(state.apply_tx(&forged_tx, 1, 1_700_000_020).is_err());
+
+        // Mine block 1 with valid tx
+        let (mut b1, _) = state
+            .build_candidate_block(&miner.address, vec![tx.clone()], 1_700_000_020)
+            .unwrap();
+        loop {
+            let p = b1.header.pow_hash();
+            if hash_meets_difficulty(&p, b1.header.difficulty) {
+                b1.pow_hash = hex::encode(p);
+                b1.hash = b1.header.block_hash_hex();
+                break;
+            }
+            b1.header.nonce += 1;
+        }
+        state.apply_block(&b1).unwrap();
+        assert_eq!(state.height, 1);
+        assert_eq!(state.get_balance(&buyer.address), 2_000_000_000_000);
+        assert_eq!(state.total_burned_pulse, 50_000_000);
+
+        // Nonce replay must fail
+        assert!(state.apply_tx(&tx, 2, 1_700_000_040).is_err());
+    }
+}

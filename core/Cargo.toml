@@ -1,0 +1,11 @@
+[workspace]
+members = [
+    "takt-core",
+    "takt-node",
+]
+resolver = "2"
+
+[workspace.package]
+version = "1.3.0"
+edition = "2021"
+license = "MIT"

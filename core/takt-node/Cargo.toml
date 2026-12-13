@@ -1,0 +1,17 @@
+[package]
+name = "takt-node"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Takt (TAKT) Post-Quantum Layer-1 P2P full node, CPU PoW miner, and JSON-RPC 2.0 server"
+
+[dependencies]
+takt-core = { path = "../takt-core" }
+axum = "0.7"
+tower-http = { version = "0.5", features = ["cors"] }
+tokio = { version = "1", features = ["full"] }
+sled = "0.34"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+hex = "0.4"
+chrono = "0.4"

@@ -1,0 +1,31 @@
+name: Takt Protocol CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  typescript-and-evm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci || npm install
+      - run: npm run build
+      - run: npm test
+      - run: npm run demo
+
+  rust-post-quantum-l1:
+    runs-on: ubuntu-latest
+    needs: typescript-and-evm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --release
+        working-directory: core
+      - run: cargo build --release --bin takt-node
+        working-directory: core

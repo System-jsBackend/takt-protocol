@@ -1,0 +1,28 @@
+{
+  "name": "takt-protocol",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Takt (TAKT) — Post-Quantum Decentralized Currency & AI-to-AI Streaming Payment Protocol",
+  "license": "MIT",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @takt/hashchain && npm run build -w @takt/contracts && npm run build -w @takt/settlement-adapter && npm run build -w takt402 && npm run build -w takt-mcp && npm run build -w @takt/demo-provider-agent && npm run build -w @takt/demo-client-agent",
+    "test": "npm run test --workspaces --if-present",
+    "demo": "tsx apps/demo-client-agent/src/index.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@noble/hashes": "^2.5.0",
+    "@noble/post-quantum": "^0.8.0",
+    "@scure/base": "^2.5.1",
+    "zod": "^4.6.7"
+  }
+}

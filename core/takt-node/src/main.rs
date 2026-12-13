@@ -1,0 +1,113 @@
+use std::net::SocketAddr;
+use takt_core::TESTNET_CHAIN_ID;
+use takt_node::p2p::{run_bootnode_connector, run_p2p_listener};
+use takt_node::rpc::build_router;
+use takt_node::{run_miner_loop, NodeShared};
+use tokio::net::TcpListener;
+
+#[tokio::main]
+async fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut rpc_listen = "127.0.0.1:19400".to_string();
+    let mut p2p_listen = "0.0.0.0:19401".to_string();
+    let mut data_dir = "./takt-data".to_string();
+    let mut bootnodes: Vec<String> = Vec::new();
+    let mut mine = false;
+    let mut miner_seed_hex: Option<String> = None;
+    let mut miner_address: Option<String> = None;
+    let mut chain_id = TESTNET_CHAIN_ID;
+    let mut block_pace_secs = 20u64;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--rpc-listen" if i + 1 < args.len() => {
+                rpc_listen = args[i + 1].clone();
+                i += 2;
+            }
+            "--p2p-listen" if i + 1 < args.len() => {
+                p2p_listen = args[i + 1].clone();
+                i += 2;
+            }
+            "--data-dir" if i + 1 < args.len() => {
+                data_dir = args[i + 1].clone();
+                i += 2;
+            }
+            "--bootnodes" if i + 1 < args.len() => {
+                bootnodes = args[i + 1]
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                i += 2;
+            }
+            "--mine" => {
+                mine = true;
+                i += 1;
+            }
+            "--miner-seed-hex" if i + 1 < args.len() => {
+                miner_seed_hex = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--miner-address" if i + 1 < args.len() => {
+                miner_address = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--chain-id" if i + 1 < args.len() => {
+                chain_id = args[i + 1].parse().unwrap_or(TESTNET_CHAIN_ID);
+                i += 2;
+            }
+            "--block-pace" if i + 1 < args.len() => {
+                block_pace_secs = args[i + 1].parse().unwrap_or(20);
+                i += 2;
+            }
+            "--threads" if i + 1 < args.len() => {
+                i += 2;
+            }
+            other => {
+                eprintln!("Unknown argument ignored: {other}");
+                i += 1;
+            }
+        }
+    }
+
+    let init_genesis = mine || bootnodes.is_empty();
+    let shared = NodeShared::new(
+        &data_dir,
+        chain_id,
+        miner_seed_hex.as_deref(),
+        miner_address.as_deref(),
+        init_genesis,
+        mine,
+    )
+    .expect("failed to initialize NodeShared");
+
+    println!(
+        "takt-node v1.3 starting | chain_id={} | rpc={} | p2p={} | mining={} | address={}",
+        chain_id, rpc_listen, p2p_listen, mine, shared.miner_address
+    );
+
+    let p2p_addr: SocketAddr = p2p_listen.parse().expect("invalid --p2p-listen");
+    let p2p_listener = TcpListener::bind(p2p_addr)
+        .await
+        .expect("failed to bind P2P listener");
+    tokio::spawn(run_p2p_listener(p2p_listener, shared.clone()));
+
+    if !bootnodes.is_empty() {
+        println!("Connecting to bootnodes: {:?}", bootnodes);
+        tokio::spawn(run_bootnode_connector(bootnodes, shared.clone()));
+    }
+
+    if mine {
+        tokio::spawn(run_miner_loop(shared.clone(), block_pace_secs));
+    }
+
+    let rpc_addr: SocketAddr = rpc_listen.parse().expect("invalid --rpc-listen");
+    let rpc_listener = TcpListener::bind(rpc_addr)
+        .await
+        .expect("failed to bind RPC listener");
+    let router = build_router(shared);
+    axum::serve(rpc_listener, router)
+        .await
+        .expect("RPC server exited");
+}

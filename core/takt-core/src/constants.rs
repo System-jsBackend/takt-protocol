@@ -1,0 +1,77 @@
+//! Exact integer consensus constants matching MASTER_SPEC_v1.3.txt (zero floats!).
+
+pub const PULSE_PER_TAKT: u128 = 1_000_000_000_000;
+pub const MAX_EMISSION_TAKT: u128 = 100_000_000;
+
+pub const TESTNET_CHAIN_ID: u64 = 71401;
+pub const MAINNET_CHAIN_ID: u64 = 71400;
+
+pub const BLOCK_TIME_SEC: u64 = 20;
+pub const BLOCKS_PER_YEAR: u64 = 1_576_800; // 365 * 86400 / 20
+pub const HALVING_INTERVAL_BLOCKS: u64 = 6_307_200; // 4 consensus years
+
+pub const INITIAL_REWARD_PULSE: u128 = 8_000_000_000_000; // 8 TAKT
+pub const TAIL_EMISSION_PULSE: u128 = 300_000_000_000; // 0.3 TAKT
+pub const BASE_TX_FEE_PULSE: u128 = 100_000_000; // 0.0001 TAKT
+pub const FEE_BURN_BPS: u128 = 5_000; // 50.00% of fee burned
+pub const CLOSE_SAFETY_WINDOW_SEC: u64 = 300;
+
+pub const PROTOCOL_MAGIC: &[u8; 5] = b"TAKT1";
+pub const CHANNEL_ID_DOMAIN: &[u8; 7] = b"TAKT_CH";
+
+pub const ML_DSA_65_PK_LEN: usize = 1952;
+pub const ML_DSA_65_SK_LEN: usize = 4032;
+pub const ML_DSA_65_SIG_LEN: usize = 3309;
+
+pub const LWMA_WINDOW: usize = 12;
+
+/// Compute deterministic block reward in `pulse` (exact u128 bit-shift halving + tail floor).
+pub fn compute_block_reward_pulse(block_height: u64) -> u128 {
+    let era = block_height / HALVING_INTERVAL_BLOCKS;
+    let halved = if era >= 128 {
+        0
+    } else {
+        INITIAL_REWARD_PULSE >> era
+    };
+    halved.max(TAIL_EMISSION_PULSE)
+}
+
+/// Split fee deterministically into (burned_fee, miner_fee) using integer basis points.
+pub fn compute_fee_split(fee_pulse: u128) -> (u128, u128) {
+    let burned = (fee_pulse.saturating_mul(FEE_BURN_BPS)) / 10_000;
+    (burned, fee_pulse - burned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_integer_consensus_rewards() {
+        assert_eq!(compute_block_reward_pulse(0), INITIAL_REWARD_PULSE);
+        assert_eq!(
+            compute_block_reward_pulse(HALVING_INTERVAL_BLOCKS - 1),
+            INITIAL_REWARD_PULSE
+        );
+        assert_eq!(
+            compute_block_reward_pulse(HALVING_INTERVAL_BLOCKS),
+            4_000_000_000_000
+        );
+        assert_eq!(
+            compute_block_reward_pulse(HALVING_INTERVAL_BLOCKS * 2),
+            2_000_000_000_000
+        );
+        assert_eq!(
+            compute_block_reward_pulse(HALVING_INTERVAL_BLOCKS * 10),
+            TAIL_EMISSION_PULSE
+        );
+        assert_eq!(
+            compute_block_reward_pulse(HALVING_INTERVAL_BLOCKS * 200),
+            TAIL_EMISSION_PULSE
+        );
+        let (burned, miner) = compute_fee_split(BASE_TX_FEE_PULSE);
+        assert_eq!(burned, 50_000_000);
+        assert_eq!(miner, 50_000_000);
+        assert_eq!(burned + miner, BASE_TX_FEE_PULSE);
+    }
+}

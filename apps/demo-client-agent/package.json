@@ -1,0 +1,16 @@
+{
+  "name": "@takt/demo-client-agent",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test --import tsx test/e2e.test.ts",
+    "start": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@takt/demo-provider-agent": "*",
+    "@takt/hashchain": "*",
+    "@takt/settlement-adapter": "*"
+  }
+}
