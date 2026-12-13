@@ -12,7 +12,7 @@
   },
   "scripts": {
     "build": "tsx src/compile.ts && tsc -p tsconfig.json",
-    "test": "node --test --import tsx test/contracts.test.ts",
+    "test": "node --test --import tsx test/contracts.test.ts test/bridge.test.ts",
     "deploy:base": "tsx src/deploy-base.ts"
   },
   "dependencies": {

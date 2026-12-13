@@ -1,7 +1,13 @@
-import { createPublicClient, createWalletClient, http, parseAbi } from "viem";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createPublicClient, createWalletClient, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { base, baseSepolia } from "viem/chains";
 import { HASHCHAIN_CHANNEL_ARTIFACT, WRAPPED_TAKT_ARTIFACT } from "./index.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const deploymentsPath = path.resolve(__dirname, "../../../contracts/deployments.json");
 
 async function main() {
   const rpcUrl = process.env.BASE_RPC_URL;
@@ -9,13 +15,12 @@ async function main() {
   const network = process.env.BASE_NETWORK === "mainnet" ? base : baseSepolia;
 
   if (!rpcUrl || !pk) {
-    console.log("Dry-run check (no BASE_RPC_URL / DEPLOYER_PRIVATE_KEY provided):");
     const wt = WRAPPED_TAKT_ARTIFACT();
     const ch = HASHCHAIN_CHANNEL_ARTIFACT();
-    console.log(`- WrappedTakt (wTAKT) bytecode: ${(wt.bytecode.length - 2) / 2} bytes`);
-    console.log(`- TaktHashchainChannel bytecode: ${(ch.bytecode.length - 2) / 2} bytes`);
-    console.log("- Target network:", network.name, `(chainId=${network.id})`);
-    console.log("To deploy live to Base Sepolia or Base Mainnet, set BASE_RPC_URL, DEPLOYER_PRIVATE_KEY, and optional RELAYERS (comma-separated).");
+    console.log("Dry-run check (set BASE_RPC_URL and DEPLOYER_PRIVATE_KEY to broadcast):");
+    console.log(`- WrappedTakt (wTAKT, 12 decimals): ${(wt.bytecode.length - 2) / 2} bytes`);
+    console.log(`- TaktHashchainChannel            : ${(ch.bytecode.length - 2) / 2} bytes`);
+    console.log(`- Target network                  : ${network.name} (chainId=${network.id})`);
     return;
   }
 
@@ -23,7 +28,8 @@ async function main() {
   const relayers = (process.env.RELAYERS ?? account.address)
     .split(",")
     .map((s) => s.trim() as `0x${string}`)
-    .filter(Boolean);
+    .filter(Boolean)
+    .sort((a, b) => (a.toLowerCase() < b.toLowerCase() ? -1 : 1));
   const quorum = BigInt(process.env.RELAYER_QUORUM ?? "1");
 
   const publicClient = createPublicClient({ chain: network, transport: http(rpcUrl) });
@@ -46,10 +52,20 @@ async function main() {
   });
   const chReceipt = await publicClient.waitForTransactionReceipt({ hash: chHash });
 
-  console.log("Deployed WrappedTakt (wTAKT)        :", wtReceipt.contractAddress);
-  console.log("Deployed TaktHashchainChannel        :", chReceipt.contractAddress);
-  console.log("Uniswap v3 Base pool readiness       : pair wTAKT (12 decimals) / USDC (6 decimals)");
-  void parseAbi;
+  const record = {
+    network: network.name,
+    chainId: network.id,
+    wrappedTaktAddress: wtReceipt.contractAddress,
+    hashchainChannelAddress: chReceipt.contractAddress,
+    relayers,
+    quorum: Number(quorum),
+    deployedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(deploymentsPath, JSON.stringify(record, null, 2) + "\n", "utf8");
+
+  console.log("Deployed WrappedTakt (wTAKT) :", wtReceipt.contractAddress);
+  console.log("Deployed TaktHashchainChannel:", chReceipt.contractAddress);
+  console.log("Saved deployment record      :", deploymentsPath);
 }
 
 main().catch((err) => {
