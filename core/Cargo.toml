@@ -9,3 +9,6 @@ resolver = "2"
 version = "1.3.0"
 edition = "2021"
 license = "MIT"
+authors = ["Takt Protocol Contributors"]
+repository = "https://github.com/System-jsBackend/takt-protocol"
+homepage = "https://labs.aifast.com.tr/"

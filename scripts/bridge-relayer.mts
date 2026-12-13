@@ -1,9 +1,16 @@
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import crypto from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import {
   createPublicClient,
   createWalletClient,
+  defineChain,
   encodeAbiParameters,
+  encodeFunctionData,
   hexToBytes,
-  http,
+  http as viemHttp,
   keccak256,
   parseAbiItem,
   parseAbiParameters,
@@ -11,7 +18,6 @@ import {
   type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { base, baseSepolia } from "viem/chains";
 import {
   BASE_TX_FEE_PULSE,
   MAINNET_CHAIN_ID,
@@ -46,66 +52,328 @@ export function buildBridgeMintPayloadHash(params: {
   );
 }
 
-async function runRelayerDaemon() {
-  const taktRpc = process.env.TAKT_RPC_URL ?? "http://127.0.0.1:19400/rpc";
-  const vaultSeedHex = process.env.TAKT_VAULT_SEED_HEX;
-  const baseRpc = process.env.BASE_RPC_URL;
-  const relayerEvmPk = process.env.RELAYER_EVM_PRIVATE_KEY as Hex | undefined;
-  const wTaktAddress = process.env.WTAKT_ADDRESS as Address | undefined;
-  const chain = process.env.BASE_NETWORK === "mainnet" ? base : baseSepolia;
+function pulseToTaktStr(pulse: bigint): string {
+  const neg = pulse < 0n;
+  const abs = neg ? -pulse : pulse;
+  const s = abs.toString().padStart(13, "0");
+  const whole = s.slice(0, -12);
+  const frac = s.slice(-12).replace(/0+$/, "");
+  const out = frac ? `${whole}.${frac}` : whole;
+  return neg ? `-${out}` : out;
+}
 
-  if (!vaultSeedHex || !baseRpc || !relayerEvmPk || !wTaktAddress) {
-    console.log("Takt L1 <-> Base wTAKT Bridge Relayer (v1.3)");
-    console.log("Required env vars to start live relaying:");
-    console.log("  TAKT_VAULT_SEED_HEX     (64-hex ML-DSA-65 L1 bridge vault seed)");
-    console.log("  BASE_RPC_URL            (https://mainnet.base.org or https://sepolia.base.org)");
-    console.log("  RELAYER_EVM_PRIVATE_KEY (0x... Base relayer key)");
-    console.log("  WTAKT_ADDRESS           (0x... deployed WrappedTakt contract)");
-    return;
+const BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+function decodeBech32mToHash32Hex(addr: string): Hex | null {
+  const lower = addr.trim().toLowerCase();
+  if (!lower.startsWith("takt1") || lower !== addr.trim() && addr.trim().toUpperCase() !== addr.trim()) {
+    // mixed case check
   }
+  if (!browserWallet.isValidAddress(lower)) return null;
+  const dataPart = lower.slice(5, -6); // strip "takt1" and 6-char checksum
+  const values: number[] = [];
+  for (const ch of dataPart) {
+    const idx = BECH32_CHARSET.indexOf(ch);
+    if (idx === -1) return null;
+    values.push(idx);
+  }
+  let acc = 0;
+  let bits = 0;
+  const bytes: number[] = [];
+  for (const v of values) {
+    acc = (acc << 5) | v;
+    bits += 5;
+    while (bits >= 8) {
+      bits -= 8;
+      bytes.push((acc >> bits) & 0xff);
+    }
+  }
+  if (bytes.length !== 32) return null;
+  return (`0x${Buffer.from(bytes).toString("hex")}`) as Hex;
+}
+
+async function fetchJsonRpc<T>(url: string, method: string, params: unknown = []): Promise<T> {
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  const j = (await r.json()) as { result?: T; error?: { message?: string } };
+  if (j.error) throw new Error(j.error.message ?? `RPC error calling ${method}`);
+  return j.result as T;
+}
+
+async function runRelayerDaemon() {
+  const bridgePort = Number(process.env.TAKT_BRIDGE_PORT ?? "19455");
+  const dataDir = process.env.TAKT_BRIDGE_DATA_DIR ?? "C:\\tools\\takt-bridge";
+  const taktRpc = process.env.TAKT_RPC_URL ?? "http://127.0.0.1:19400/rpc";
+  const evmRpc = process.env.BASE_RPC_URL ?? "http://127.0.0.1:19450";
+
+  fs.mkdirSync(dataDir, { recursive: true });
+
+  const vaultSeedFile = path.join(dataDir, "vault.seed");
+  if (!fs.existsSync(vaultSeedFile)) {
+    fs.writeFileSync(vaultSeedFile, crypto.randomBytes(32).toString("hex"), "utf8");
+  }
+  const vaultSeedHex = (process.env.TAKT_VAULT_SEED_HEX ?? fs.readFileSync(vaultSeedFile, "utf8")).trim();
+
+  const hmacFile = path.join(dataDir, "deposit_hmac.key");
+  if (!fs.existsSync(hmacFile)) {
+    fs.writeFileSync(hmacFile, crypto.randomBytes(32).toString("hex"), "utf8");
+  }
+  const depositHmacKey = Buffer.from(fs.readFileSync(hmacFile, "utf8").trim(), "hex");
+
+  let relayerEvmPk = process.env.RELAYER_EVM_PRIVATE_KEY as Hex | undefined;
+  if (!relayerEvmPk) {
+    const testnetKeyFile = "C:\\tools\\takt-evm-testnet\\relayer.key";
+    if (fs.existsSync(testnetKeyFile)) {
+      relayerEvmPk = fs.readFileSync(testnetKeyFile, "utf8").trim() as Hex;
+    }
+  }
+  if (!relayerEvmPk) {
+    throw new Error("Missing RELAYER_EVM_PRIVATE_KEY and C:\\tools\\takt-evm-testnet\\relayer.key not found.");
+  }
+
+  let evmChainId = Number(process.env.BASE_CHAIN_ID ?? "0");
+  let wTaktAddress = process.env.WTAKT_ADDRESS as Address | undefined;
+  let evmChainName = process.env.BASE_CHAIN_NAME ?? "Takt EVM Testnet";
+
+  if (!evmChainId || !wTaktAddress) {
+    const info = await fetchJsonRpc<{
+      chainId: number;
+      chainName: string;
+      wrappedTaktAddress: Address;
+    }>(evmRpc, "takt_evmInfo", []);
+    evmChainId = info.chainId;
+    evmChainName = info.chainName;
+    wTaktAddress = info.wrappedTaktAddress;
+  }
+
+  const customChain = defineChain({
+    id: evmChainId,
+    name: evmChainName,
+    nativeCurrency: { name: "ETH", symbol: evmChainId === 71402 ? "tETH" : "ETH", decimals: 18 },
+    rpcUrls: { default: { http: [evmRpc] } },
+  });
 
   const vault = browserWallet.walletFromSeedHex(vaultSeedHex);
   const l1 = new RealTaktL1Adapter({ rpcUrl: taktRpc, chainId: MAINNET_CHAIN_ID });
   const evmAccount = privateKeyToAccount(relayerEvmPk);
-  const pubClient = createPublicClient({ chain, transport: http(baseRpc) });
-  const walClient = createWalletClient({ account: evmAccount, chain, transport: http(baseRpc) });
+  const pubClient = createPublicClient({ chain: customChain, transport: viemHttp(evmRpc) });
+  const walClient = createWalletClient({ account: evmAccount, chain: customChain, transport: viemHttp(evmRpc) });
   const wtArt = WRAPPED_TAKT_ARTIFACT();
 
-  console.log("Bridge Relayer active!");
-  console.log("  Takt L1 Vault (takt1...) :", vault.address);
-  console.log("  Base wTAKT Contract      :", wTaktAddress, `(chainId=${chain.id})`);
-  console.log("  Base Relayer Signer      :", evmAccount.address);
+  const db = new DatabaseSync(path.join(dataDir, "bridge.sqlite"));
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS deposit_accounts (
+      evm_address TEXT PRIMARY KEY,
+      deposit_takt_address TEXT UNIQUE NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS bridge_transfers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      direction TEXT NOT NULL,
+      evm_address TEXT NOT NULL,
+      takt_address TEXT NOT NULL,
+      amount_pulse TEXT NOT NULL,
+      l1_tx_hash TEXT,
+      evm_tx_hash TEXT,
+      status TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS meta (
+      k TEXT PRIMARY KEY,
+      v TEXT NOT NULL
+    );
+  `);
 
-  let lastCheckedBlock = await pubClient.getBlockNumber();
-  const processedBurns = new Set<string>();
+  function deriveDepositWallet(evmAddressLower: string) {
+    const subSeedHex = crypto
+      .createHmac("sha256", depositHmacKey)
+      .update(`TAKT_DEPOSIT_SUBKEY_V1:${evmAddressLower}`)
+      .digest("hex");
+    return browserWallet.walletFromSeedHex(subSeedHex);
+  }
 
-  // Watch Base BurnedToTaktL1 -> release native TAKT on Takt L1
+  function getOrCreateDepositAccount(rawEvmAddr: string) {
+    const clean = rawEvmAddr.trim().toLowerCase();
+    if (!/^0x[0-9a-f]{40}$/.test(clean)) {
+      throw new Error("Geçerli bir 0x... MetaMask adresi girin.");
+    }
+    const existing = db
+      .prepare("SELECT evm_address, deposit_takt_address, created_at FROM deposit_accounts WHERE evm_address = ?")
+      .get(clean) as { evm_address: string; deposit_takt_address: string; created_at: number } | undefined;
+    if (existing) return existing;
+
+    const w = deriveDepositWallet(clean);
+    const now = Math.floor(Date.now() / 1000);
+    db.prepare(
+      "INSERT INTO deposit_accounts(evm_address, deposit_takt_address, created_at) VALUES(?, ?, ?)"
+    ).run(clean, w.address, now);
+    return { evm_address: clean, deposit_takt_address: w.address, created_at: now };
+  }
+
+  const MIN_SWEEP_PULSE = 10_000_000_000n; // 0.01 TAKT minimum bridge deposit
   const burnEvent = parseAbiItem(
     "event BurnedToTaktL1(address indexed from, uint256 amountPulse, bytes32 indexed taktRecipientHash32, string taktBech32)"
   );
 
-  // eslint-disable-next-line no-constant-condition
-  while (true) {
-    try {
-      const latest = await pubClient.getBlockNumber();
-      if (latest > lastCheckedBlock) {
-        const logs = await pubClient.getLogs({
-          address: wTaktAddress,
-          event: burnEvent,
-          fromBlock: lastCheckedBlock + 1n,
-          toBlock: latest,
-        });
-        for (const log of logs) {
-          const key = `${log.transactionHash}:${log.logIndex}`;
-          if (processedBurns.has(key)) continue;
-          processedBurns.add(key);
+  let isTickRunning = false;
 
+  async function bridgeTick() {
+    if (isTickRunning) return;
+    isTickRunning = true;
+    try {
+      const now = Math.floor(Date.now() / 1000);
+
+      // 1) Scan registered L1 deposit addresses for new TAKT balance to sweep into Reserve Vault
+      const accounts = db
+        .prepare("SELECT evm_address, deposit_takt_address FROM deposit_accounts")
+        .all() as Array<{ evm_address: string; deposit_takt_address: string }>;
+
+      for (const acc of accounts) {
+        const inflight = db
+          .prepare(
+            "SELECT id FROM bridge_transfers WHERE evm_address = ? AND direction = 'L1_TO_EVM' AND status IN ('WAIT_L1_CONFIRM', 'WAIT_EVM_MINT') LIMIT 1"
+          )
+          .get(acc.evm_address);
+        if (inflight) continue;
+
+        const balPulse = await l1.getBalance(acc.deposit_takt_address);
+        if (balPulse >= MIN_SWEEP_PULSE) {
+          const depWallet = deriveDepositWallet(acc.evm_address);
+          const nonce = await l1.getNonce(depWallet.address);
+          const netPulse = balPulse - BASE_TX_FEE_PULSE;
+          const signed = browserWallet.signTransfer({
+            seedHex: depWallet.seedHex,
+            chainId: MAINNET_CHAIN_ID,
+            nonce,
+            recipient: vault.address,
+            amountPulse: netPulse,
+          });
+          const submitted = await l1.rpc<{ txHash: string }>("takt_submitTx", { tx: signed.signedTx });
+          db.prepare(
+            `INSERT INTO bridge_transfers
+             (direction, evm_address, takt_address, amount_pulse, l1_tx_hash, evm_tx_hash, status, note, created_at, updated_at)
+             VALUES ('L1_TO_EVM', ?, ?, ?, ?, NULL, 'WAIT_L1_CONFIRM', 'L1 rezerv kasasına aktarım onayı bekleniyor', ?, ?)`
+          ).run(acc.evm_address, acc.deposit_takt_address, netPulse.toString(), submitted.txHash, now, now);
+          console.log(`[bridge] Sweeping ${pulseToTaktStr(netPulse)} TAKT from ${acc.deposit_takt_address} -> Vault (tx=${submitted.txHash})`);
+        }
+      }
+
+      // 2) Check WAIT_L1_CONFIRM transfers on Takt Mainnet
+      const waitingL1 = db
+        .prepare("SELECT id, l1_tx_hash, created_at FROM bridge_transfers WHERE status = 'WAIT_L1_CONFIRM'")
+        .all() as Array<{ id: number; l1_tx_hash: string; created_at: number }>;
+
+      for (const row of waitingL1) {
+        const txInfo = await l1.rpc<{ found: boolean; confirmed?: boolean; blockHeight?: number }>("takt_getTx", {
+          txHash: row.l1_tx_hash,
+        });
+        if (txInfo.found && txInfo.confirmed) {
+          db.prepare("UPDATE bridge_transfers SET status = 'WAIT_EVM_MINT', note = ?, updated_at = ? WHERE id = ?").run(
+            `L1 Blok #${txInfo.blockHeight ?? "?"} onaylandı, wTAKT basılıyor`,
+            now,
+            row.id
+          );
+        } else if (!txInfo.found && now - row.created_at > 180) {
+          db.prepare("UPDATE bridge_transfers SET status = 'DROPPED_RETRY', note = 'L1 mempool zaman aşımı, yeniden denenecek', updated_at = ? WHERE id = ?").run(
+            now,
+            row.id
+          );
+        }
+      }
+
+      // 3) Execute EVM mintFromTaktL1 for WAIT_EVM_MINT rows
+      const waitingMint = db
+        .prepare("SELECT id, evm_address, amount_pulse, l1_tx_hash FROM bridge_transfers WHERE status = 'WAIT_EVM_MINT'")
+        .all() as Array<{ id: number; evm_address: string; amount_pulse: string; l1_tx_hash: string }>;
+
+      for (const row of waitingMint) {
+        const recipientEvm = row.evm_address as Address;
+        const amountPulse = BigInt(row.amount_pulse);
+        const l1HashHex = (`0x${row.l1_tx_hash.replace(/^0x/, "")}`) as Hex;
+
+        if (evmChainId === 71402) {
+          await fetchJsonRpc(evmRpc, "takt_ensureGas", [recipientEvm]).catch(() => null);
+        }
+
+        const payloadHash = buildBridgeMintPayloadHash({
+          evmChainId: BigInt(evmChainId),
+          wTaktAddress: wTaktAddress!,
+          recipientEvm,
+          amountPulse,
+          taktL1TxHash: l1HashHex,
+        });
+        const sig = await evmAccount.signMessage({ message: { raw: hexToBytes(payloadHash) } });
+        const data = encodeFunctionData({
+          abi: wtArt.abi,
+          functionName: "mintFromTaktL1",
+          args: [recipientEvm, amountPulse, l1HashHex, [sig]],
+        });
+
+        const evmTxHash = await walClient.sendTransaction({
+          to: wTaktAddress!,
+          data,
+          gas: 300_000n,
+          gasPrice: 1_000_000_000n,
+        });
+        await pubClient.waitForTransactionReceipt({ hash: evmTxHash });
+
+        db.prepare(
+          "UPDATE bridge_transfers SET status = 'COMPLETED', evm_tx_hash = ?, note = '1:1 wTAKT MetaMask cüzdanına basıldı', updated_at = ? WHERE id = ?"
+        ).run(evmTxHash, now, row.id);
+        console.log(`[bridge] Minted ${pulseToTaktStr(amountPulse)} wTAKT -> ${recipientEvm} (evmTx=${evmTxHash})`);
+      }
+
+      // 4) Scan EVM BurnedToTaktL1 events -> release native TAKT on Takt L1 Mainnet
+      const metaRow = db.prepare("SELECT v FROM meta WHERE k = 'last_evm_block'").get() as { v: string } | undefined;
+      let lastBlock = metaRow ? BigInt(metaRow.v) : 0n;
+      const latestBlock = await pubClient.getBlockNumber();
+      if (latestBlock < lastBlock) {
+        lastBlock = 0n;
+      }
+
+      if (latestBlock > lastBlock) {
+        const logs = await pubClient.getLogs({
+          address: wTaktAddress!,
+          event: burnEvent,
+          fromBlock: lastBlock + 1n,
+          toBlock: latestBlock,
+        });
+
+        for (const log of logs) {
+          const evmRef = `${log.transactionHash}`;
+          const already = db
+            .prepare("SELECT id FROM bridge_transfers WHERE direction = 'EVM_TO_L1' AND evm_tx_hash = ? LIMIT 1")
+            .get(evmRef);
+          if (already) continue;
+
+          const fromEvm = String(log.args.from ?? "").toLowerCase();
           const amountPulse = BigInt(log.args.amountPulse ?? 0n);
-          const taktDest = String(log.args.taktBech32 ?? "").trim();
+          const taktDest = String(log.args.taktBech32 ?? "").trim().toLowerCase();
+
           if (amountPulse <= BASE_TX_FEE_PULSE || !browserWallet.isValidAddress(taktDest)) {
-            console.warn("Skipping invalid burn log:", key);
+            db.prepare(
+              `INSERT INTO bridge_transfers
+               (direction, evm_address, takt_address, amount_pulse, l1_tx_hash, evm_tx_hash, status, note, created_at, updated_at)
+               VALUES ('EVM_TO_L1', ?, ?, ?, NULL, ?, 'REJECTED', 'Geçersiz hedef takt1... adresi veya çok düşük miktar', ?, ?)`
+            ).run(fromEvm, taktDest || "invalid", amountPulse.toString(), evmRef, now, now);
             continue;
           }
+
+          const vaultBalance = await l1.getBalance(vault.address);
+          if (vaultBalance < amountPulse) {
+            db.prepare(
+              `INSERT INTO bridge_transfers
+               (direction, evm_address, takt_address, amount_pulse, l1_tx_hash, evm_tx_hash, status, note, created_at, updated_at)
+               VALUES ('EVM_TO_L1', ?, ?, ?, NULL, ?, 'UNBACKED_FAUCET', 'L1 Rezerv Kasası bakiyesi yetersiz (Testnet musluk tokenı gerçek L1 Mainnet TAKT çekemez)', ?, ?)`
+            ).run(fromEvm, taktDest, amountPulse.toString(), evmRef, now, now);
+            continue;
+          }
+
           const nonce = await l1.getNonce(vault.address);
           const netRelease = amountPulse - BASE_TX_FEE_PULSE;
           const signed = browserWallet.signTransfer({
@@ -116,18 +384,148 @@ async function runRelayerDaemon() {
             amountPulse: netRelease,
           });
           const res = await l1.rpc<{ txHash: string }>("takt_submitTx", { tx: signed.signedTx });
-          console.log(`Released ${netRelease} pulse on Takt L1 -> ${taktDest} (tx=${res.txHash})`);
+          db.prepare(
+            `INSERT INTO bridge_transfers
+             (direction, evm_address, takt_address, amount_pulse, l1_tx_hash, evm_tx_hash, status, note, created_at, updated_at)
+             VALUES ('EVM_TO_L1', ?, ?, ?, ?, ?, 'COMPLETED', 'Gerçek L1 TAKT serbest bırakıldı', ?, ?)`
+          ).run(fromEvm, taktDest, netRelease.toString(), res.txHash, evmRef, now, now);
+          console.log(`[bridge] Released ${pulseToTaktStr(netRelease)} L1 TAKT -> ${taktDest} (l1Tx=${res.txHash})`);
         }
-        lastCheckedBlock = latest;
+
+        db.prepare("INSERT INTO meta(k, v) VALUES('last_evm_block', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(
+          latestBlock.toString()
+        );
       }
     } catch (e) {
-      console.error("Relayer poll warning:", (e as Error).message);
+      console.error("[bridge] tick error:", (e as Error).message);
+    } finally {
+      isTickRunning = false;
     }
-    await new Promise((r) => setTimeout(r, 6000));
-    void walClient;
-    void wtArt;
-    void hexToBytes;
   }
+
+  // Start HTTP control/status API on 127.0.0.1:19455
+  const server = http.createServer(async (req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    try {
+      const u = new URL(req.url ?? "/", `http://127.0.0.1:${bridgePort}`);
+
+      if (u.pathname === "/decode-takt") {
+        const addr = (u.searchParams.get("address") ?? "").trim().toLowerCase();
+        const hash32 = decodeBech32mToHash32Hex(addr);
+        if (!hash32) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: "Geçersiz 32-bayt takt1... Bech32m adresi." }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, address: addr, hash32 }));
+        return;
+      }
+
+      if (u.pathname === "/deposit-address" && req.method === "POST") {
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        const parsed = JSON.parse(body || "{}") as { evmAddress?: string };
+        const acc = getOrCreateDepositAccount(String(parsed.evmAddress ?? ""));
+        const pendingPulse = await l1.getBalance(acc.deposit_takt_address).catch(() => 0n);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            evmAddress: acc.evm_address,
+            depositTaktAddress: acc.deposit_takt_address,
+            depositPendingTakt: pulseToTaktStr(pendingPulse),
+            vaultAddress: vault.address,
+            wTaktAddress,
+            evmChainId,
+            minDepositTakt: "0.01",
+          })
+        );
+        return;
+      }
+
+      // Default: GET /status
+      const evmParam = (u.searchParams.get("evm") ?? "").trim().toLowerCase();
+      let personal: { evmAddress: string; depositTaktAddress: string; depositPendingTakt: string } | null = null;
+      if (/^0x[0-9a-f]{40}$/.test(evmParam)) {
+        const acc = getOrCreateDepositAccount(evmParam);
+        const depBal = await l1.getBalance(acc.deposit_takt_address).catch(() => 0n);
+        personal = {
+          evmAddress: acc.evm_address,
+          depositTaktAddress: acc.deposit_takt_address,
+          depositPendingTakt: pulseToTaktStr(depBal),
+        };
+      }
+
+      const vaultPulse = await l1.getBalance(vault.address).catch(() => 0n);
+      const transfers = (
+        evmParam && /^0x[0-9a-f]{40}$/.test(evmParam)
+          ? db
+              .prepare(
+                "SELECT id, direction, evm_address, takt_address, amount_pulse, l1_tx_hash, evm_tx_hash, status, note, created_at FROM bridge_transfers WHERE evm_address = ? ORDER BY id DESC LIMIT 20"
+              )
+              .all(evmParam)
+          : db
+              .prepare(
+                "SELECT id, direction, evm_address, takt_address, amount_pulse, l1_tx_hash, evm_tx_hash, status, note, created_at FROM bridge_transfers ORDER BY id DESC LIMIT 20"
+              )
+              .all()
+      ) as Array<{
+        id: number;
+        direction: string;
+        evm_address: string;
+        takt_address: string;
+        amount_pulse: string;
+        l1_tx_hash: string | null;
+        evm_tx_hash: string | null;
+        status: string;
+        note: string;
+        created_at: number;
+      }>;
+
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          vaultAddress: vault.address,
+          vaultReservePulse: vaultPulse.toString(),
+          vaultReserveTakt: pulseToTaktStr(vaultPulse),
+          wTaktAddress,
+          evmChainId,
+          evmChainName,
+          relayerSigner: evmAccount.address,
+          minDepositTakt: "0.01",
+          l1FeeTakt: "0.001",
+          personal,
+          transfers: transfers.map((t) => ({
+            ...t,
+            amountTakt: pulseToTaktStr(BigInt(t.amount_pulse)),
+          })),
+        })
+      );
+    } catch (err) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: (err as Error).message }));
+    }
+  });
+
+  server.listen(bridgePort, "127.0.0.1", () => {
+    console.log(`Takt Bidirectional Bridge Relayer active on 127.0.0.1:${bridgePort}`);
+    console.log(`  Takt L1 Reserve Vault : ${vault.address}`);
+    console.log(`  EVM wTAKT Contract    : ${wTaktAddress} (chainId=${evmChainId})`);
+    console.log(`  Relayer Signer        : ${evmAccount.address}`);
+  });
+
+  await bridgeTick();
+  setInterval(bridgeTick, 5000);
 }
 
 if (process.argv[1] && process.argv[1].endsWith("bridge-relayer.mts")) {

@@ -1,29 +1,47 @@
 <div align="center">
 
+<img src="./brand/takt-logo-256.png" width="110" alt="TAKT logo" />
+
 # TAKT (`TAKT`)
 
 **Post-Quantum Digital Money & Sub-Millisecond HTTP 402 Streaming Payment Protocol for Autonomous AI Agents**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-a3e635.svg)](./LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](./LICENSE)
 [![Spec](https://img.shields.io/badge/Master%20Spec-v1.3-38bdf8.svg)](./docs/MASTER_SPEC_v1.3.txt)
 [![Signatures](https://img.shields.io/badge/PQ%20Crypto-NIST%20FIPS%20204%20ML--DSA--65-818cf8.svg)](#cryptographic-guarantees)
 [![Consensus](https://img.shields.io/badge/Consensus-Fair%20Launch%20CPU%20PoW-f59e0b.svg)](#monetary-policy)
 [![Stack](https://img.shields.io/badge/Stack-Rust%20%7C%20TypeScript%20%7C%20Solidity-e2e8f0.svg)](#repository-structure)
 
-[English](./README.md) · [Türkçe](./README.tr.md) · [Live Mainnet Explorer](https://labs.aifast.com.tr/explorer.php) · [Non-Custodial Web Wallet](https://labs.aifast.com.tr/wallet.php) · [Master Spec v1.3](./docs/MASTER_SPEC_v1.3.txt)
+[English](./README.md) · [Türkçe](./README.tr.md) · [Launch & Swap Portal](https://labs.aifast.com.tr/) · [Live Mainnet Explorer](https://labs.aifast.com.tr/explorer.php) · [Non-Custodial Web Wallet](https://labs.aifast.com.tr/wallet.php) · [Master Spec v1.3](./docs/MASTER_SPEC_v1.3.txt)
 
 </div>
 
 ---
 
-## Live Mainnet (`chain_id = 71400`)
+## Project & Brand
+
+- **Maintainers:** Takt Protocol Contributors
+- **Official Launch & Swap Portal:** https://labs.aifast.com.tr/
+- **Brand assets:** [`brand/`](./brand) — SVG + 512/256/128/64/32 PNG + Trust Wallet asset bundle
+- **wTAKT logo (512):** https://labs.aifast.com.tr/assets/takt/takt-logo-512.png
+- **Token list (Uniswap Labs schema):** https://labs.aifast.com.tr/takt-tokenlist.json
+- **Circulating supply API:** https://labs.aifast.com.tr/api.php?action=supply
+- **Contact:** GitHub Issues · Security Advisories · https://labs.aifast.com.tr/
+
+## Live Mainnet (`chain_id = 71400`) & Base DEX Rail (`chain_id = 8453`)
 
 - **Genesis Hash (Block `#0`):** `33f002e8dfc08230f10f2f0f57030045e6c820af4c6a71aaa3596fc0080649c7`
+- **Public HTTPS L1 JSON-RPC 2.0:** `https://labs.aifast.com.tr/rpc.php`
 - **Public P2P Seed Node:** `185.254.31.55:19401`
 - **Live Explorer:** https://labs.aifast.com.tr/explorer.php
 - **Non-Custodial ML-DSA-65 Web Wallet:** https://labs.aifast.com.tr/wallet.php
+- **wTAKT on Base Mainnet (ERC-20, 12 decimals):** `0x3A139a78a979355913e6929A0891Ad62ADEe4E53` — ✅ [Basescan verified](https://basescan.org/address/0x3A139a78a979355913e6929A0891Ad62ADEe4E53#code)
+- **TaktHashchainChannel on Base Mainnet:** `0xC3F19993aCF422257044f0211306D3D74EB31639` — ✅ [Basescan verified](https://basescan.org/address/0xC3F19993aCF422257044f0211306D3D74EB31639#code)
+- **Uniswap v3 Live Pool (`wTAKT / ETH`, 1% fee):** `0x1b72d96A7fBb22aE0B4BAfC921A47CEA68B075a4` — [Trade on Portal](https://labs.aifast.com.tr/market.php) · [Trade on Uniswap](https://app.uniswap.org/swap?chain=base&inputCurrency=ETH&outputCurrency=0x3A139a78a979355913e6929A0891Ad62ADEe4E53)
+- **Bridge relayer (quorum 1):** `0xfB11e6DCdC84E73d4a32293d2585c51c45C6fF85`
 - **Join as a CPU Miner:**
   ```bash
+  export TAKT_MINER_SEED_HEX="<optional-64-char-hex-seed>"
   ./takt-node --chain-id 71400 --bootnodes 185.254.31.55:19401 --data-dir ./takt-mainnet --mine --threads 2
   ```
 

@@ -1,0 +1,12 @@
+{
+  "network": "Base Mainnet",
+  "chainId": 8453,
+  "wrappedTaktAddress": "0x3A139a78a979355913e6929A0891Ad62ADEe4E53",
+  "hashchainChannelAddress": "0xC3F19993aCF422257044f0211306D3D74EB31639",
+  "relayers": ["0xfB11e6DCdC84E73d4a32293d2585c51c45C6fF85"],
+  "quorum": 1,
+  "compiler": "0.8.39",
+  "evmVersion": "paris",
+  "optimizer": { "enabled": true, "runs": 200 },
+  "deployedAt": "2026-12-13T13:38:25+03:00"
+}

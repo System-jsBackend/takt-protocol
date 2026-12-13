@@ -131,6 +131,9 @@ pub struct ChainState {
     pub recent_timestamps: Vec<u64>,
     pub total_minted_pulse: u128,
     pub total_burned_pulse: u128,
+    /// Kümülatif iş (Σ difficulty). Fork-choice için temel; eski kayıtlarla uyumlu.
+    #[serde(default)]
+    pub cumulative_work: u128,
     pub accounts: BTreeMap<String, AccountState>,
     pub channels: BTreeMap<String, ChannelState>,
 }
@@ -145,6 +148,7 @@ impl ChainState {
             recent_timestamps: vec![],
             total_minted_pulse: 0,
             total_burned_pulse: 0,
+            cumulative_work: 0,
             accounts: BTreeMap::new(),
             channels: BTreeMap::new(),
         }
@@ -542,11 +546,8 @@ impl ChainState {
         );
         next.total_minted_pulse = next.total_minted_pulse.saturating_add(base_reward);
 
-        let expected_diff = if next_height == 0 {
-            16
-        } else {
-            next_difficulty(self.difficulty, &self.recent_timestamps)
-        };
+        // self.difficulty her zaman BIR SONRAKI blogun zorlugudur (apply_block sonunda guncellenir).
+        let expected_diff = if next_height == 0 { 16 } else { self.difficulty };
         let tx_root = Self::compute_tx_root(&accepted)?;
         let state_root = next.compute_state_root();
         let header = BlockHeader {
@@ -586,6 +587,16 @@ impl ChainState {
         }
         if block.header.prev_hash != self.tip_hash {
             return Err(StateError::InvalidBlock("prev_hash mismatch".into()));
+        }
+
+        // P0: zorluk alani agin bekledigi degerle BIREBIR ayni olmali.
+        // Aksi halde bir peer "difficulty=1" yazip sifir isle blok uretebilir.
+        let expected_diff = if is_genesis { 16 } else { self.difficulty };
+        if block.header.difficulty != expected_diff {
+            return Err(StateError::InvalidBlock(format!(
+                "difficulty mismatch: expected {expected_diff}, got {}",
+                block.header.difficulty
+            )));
         }
 
         let p = block.header.pow_hash();
@@ -636,12 +647,19 @@ impl ChainState {
 
         next.height = block.header.height;
         next.tip_hash = block.hash.clone();
-        next.recent_timestamps.push(block.header.timestamp);
-        if next.recent_timestamps.len() > LWMA_WINDOW {
-            let excess = next.recent_timestamps.len() - LWMA_WINDOW;
-            next.recent_timestamps.drain(0..excess);
+        // Genesis zaman damgasi retarget penceresine GIRMEZ; aksi halde
+        // "genesis -> simdi" araligi devasa gorunup zorlugu tabana cakiyor.
+        if block.header.height > 0 {
+            next.recent_timestamps.push(block.header.timestamp);
+            if next.recent_timestamps.len() > LWMA_WINDOW {
+                let excess = next.recent_timestamps.len() - LWMA_WINDOW;
+                next.recent_timestamps.drain(0..excess);
+            }
         }
         next.difficulty = next_difficulty(block.header.difficulty, &next.recent_timestamps);
+        next.cumulative_work = next
+            .cumulative_work
+            .saturating_add(block.header.difficulty as u128);
 
         *self = next;
         Ok(())
@@ -822,6 +840,68 @@ mod tests {
             &hex::decode(&v.refund_channel.signature_hex).unwrap(),
             &pk_a
         ));
+    }
+
+    #[test]
+    fn test_rejects_block_with_lowered_difficulty() {
+        let miner = generate_keypair_from_seed([3u8; 32]).unwrap();
+        let mut state = ChainState::new(TESTNET_CHAIN_ID);
+        let genesis = ChainState::genesis_block(TESTNET_CHAIN_ID, &miner.address, 1_700_000_000);
+        state.apply_block(&genesis).unwrap();
+        assert_eq!(state.difficulty, 16);
+
+        let (mut b1, _) = state
+            .build_candidate_block(&miner.address, vec![], 1_700_000_020)
+            .unwrap();
+        assert_eq!(b1.header.difficulty, 16);
+
+        // Saldirgan zorlugu 1'e dusurur ve ~1 hash ile "kazir"
+        b1.header.difficulty = 1;
+        b1.header.nonce = 0;
+        loop {
+            let p = b1.header.pow_hash();
+            if hash_meets_difficulty(&p, b1.header.difficulty) {
+                b1.pow_hash = hex::encode(p);
+                b1.hash = b1.header.block_hash_hex();
+                break;
+            }
+            b1.header.nonce = b1.header.nonce.wrapping_add(1);
+        }
+        assert!(
+            state.apply_block(&b1).is_err(),
+            "zorluk dusuk blok reddedilmeli"
+        );
+        assert_eq!(state.height, 0);
+    }
+
+    #[test]
+    fn test_difficulty_stable_at_target_pace() {
+        let miner = generate_keypair_from_seed([4u8; 32]).unwrap();
+        let mut state = ChainState::new(TESTNET_CHAIN_ID);
+        let mut ts = 1_700_000_000u64;
+        let genesis = ChainState::genesis_block(TESTNET_CHAIN_ID, &miner.address, ts);
+        state.apply_block(&genesis).unwrap();
+
+        for _ in 0..6 {
+            ts += 20;
+            let (mut b, _) = state.build_candidate_block(&miner.address, vec![], ts).unwrap();
+            loop {
+                let p = b.header.pow_hash();
+                if hash_meets_difficulty(&p, b.header.difficulty) {
+                    b.pow_hash = hex::encode(p);
+                    b.hash = b.header.block_hash_hex();
+                    break;
+                }
+                b.header.nonce = b.header.nonce.wrapping_add(1);
+            }
+            state.apply_block(&b).unwrap();
+        }
+        // 20 sn hedefle madencilik yapilinca zorluk 16 civarinda kalmali (asagi kacmamali)
+        assert!(state.difficulty >= 8, "zorluk dustu: {}", state.difficulty);
+        assert_eq!(state.cumulative_work, 16 * 7);
+        // Genesis zaman damgasi pencerede olmamali
+        assert_eq!(state.recent_timestamps.len(), 6);
+        assert!(state.recent_timestamps.iter().all(|t| *t > 1_700_000_000));
     }
 
     #[test]

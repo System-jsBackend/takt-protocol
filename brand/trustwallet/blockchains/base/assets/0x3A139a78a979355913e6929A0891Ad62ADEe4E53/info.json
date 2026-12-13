@@ -1,0 +1,14 @@
+{
+  "name": "Wrapped Takt",
+  "type": "ERC20",
+  "symbol": "wTAKT",
+  "decimals": 12,
+  "description": "Wrapped Takt (wTAKT) is the 1:1 Base ERC-20 representation of Takt (TAKT), a post-quantum Layer-1 with a sub-millisecond HTTP 402 streaming payment rail for AI agents.",
+  "website": "https://labs.aifast.com.tr/",
+  "explorer": "https://basescan.org/token/0x3A139a78a979355913e6929A0891Ad62ADEe4E53",
+  "status": "active",
+  "id": "0x3A139a78a979355913e6929A0891Ad62ADEe4E53",
+  "links": {
+    "github": "https://github.com/System-jsBackend/takt-protocol"
+  }
+}

@@ -4,6 +4,15 @@
   "private": true,
   "description": "Takt (TAKT) — Post-Quantum Decentralized Currency & AI-to-AI Streaming Payment Protocol",
   "license": "MIT",
+  "author": "Takt Protocol Contributors",
+  "homepage": "https://labs.aifast.com.tr/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/System-jsBackend/takt-protocol.git"
+  },
+  "bugs": {
+    "url": "https://github.com/System-jsBackend/takt-protocol/issues"
+  },
   "workspaces": [
     "packages/*",
     "apps/*"

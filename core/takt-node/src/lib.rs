@@ -200,6 +200,7 @@ impl NodeShared {
             "blockRewardPulse": reward.to_string(),
             "totalMintedPulse": st.state.total_minted_pulse.to_string(),
             "totalBurnedPulse": st.state.total_burned_pulse.to_string(),
+            "totalWork": st.state.cumulative_work.to_string(),
             "accountCount": st.state.accounts.len(),
             "openChannelCount": open_channels,
             "closedChannelCount": closed_channels,
@@ -403,10 +404,14 @@ impl NodeShared {
 }
 
 pub async fn run_miner_loop(shared: Arc<NodeShared>, pace_secs: u64) {
+    use tokio::time::Instant;
+    let pace = Duration::from_secs(pace_secs.max(1));
+    let mut deadline = Instant::now();
     loop {
         if let Err(e) = shared.mine_one_block_sync().await {
             eprintln!("[miner] warning: {e}");
             sleep(Duration::from_secs(2)).await;
+            deadline = Instant::now();
             continue;
         }
         let info = shared.chain_info().await;
@@ -414,6 +419,14 @@ pub async fn run_miner_loop(shared: Arc<NodeShared>, pace_secs: u64) {
             "[miner] mined block height={} tip={} burned={} mempool={}",
             info["height"], info["tipHash"], info["totalBurnedPulse"], info["mempoolCount"]
         );
-        sleep(Duration::from_secs(pace_secs)).await;
+        // Blok araligini "kaz + 20 sn bekle" yerine hedef zamanla sabitle:
+        // boylece zorluk iki yonlu calisir (sadece dusmez).
+        deadline += pace;
+        let now = Instant::now();
+        if deadline > now {
+            sleep(deadline - now).await;
+        } else {
+            deadline = now;
+        }
     }
 }

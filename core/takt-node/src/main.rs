@@ -13,7 +13,11 @@ async fn main() {
     let mut data_dir = "./takt-data".to_string();
     let mut bootnodes: Vec<String> = Vec::new();
     let mut mine = false;
-    let mut miner_seed_hex: Option<String> = None;
+    let mut miner_seed_hex: Option<String> = std::env::var("TAKT_MINER_SEED_HEX")
+        .or_else(|_| std::env::var("TAKT_MAINNET_SEED"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let mut miner_address: Option<String> = None;
     let mut chain_id = TESTNET_CHAIN_ID;
     let mut block_pace_secs = 20u64;
@@ -71,7 +75,9 @@ async fn main() {
         }
     }
 
-    let init_genesis = mine || bootnodes.is_empty();
+    // Genesis YALNIZCA tek basina (bootnode yokken) olusturulur.
+    // Aksi halde --mine + --bootnodes ile baslayan dugum kendi genesis'ini uretip agdan ayrilir.
+    let init_genesis = bootnodes.is_empty();
     let shared = NodeShared::new(
         &data_dir,
         chain_id,

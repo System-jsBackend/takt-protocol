@@ -1,17 +1,30 @@
 <div align="center">
 
+<img src="./brand/takt-logo-256.png" width="110" alt="TAKT logo" />
+
 # TAKT (`TAKT`)
 
 **Kuantum Dirençli Merkeziyetsiz Para & Otonom Yapay Zeka Ajanları İçin Milisaniye Altı HTTP 402 Ödeme Protokolü**
 
-[![Lisans: MIT](https://img.shields.io/badge/Lisans-MIT-a3e635.svg)](./LICENSE)
+[![Lisans: MIT](https://img.shields.io/badge/Lisans-MIT-10b981.svg)](./LICENSE)
 [![Şartname](https://img.shields.io/badge/Master%20Spec-v1.3-38bdf8.svg)](./docs/MASTER_SPEC_v1.3.txt)
 [![İmzalar](https://img.shields.io/badge/Kuantum%20Kripto-NIST%20FIPS%20204%20ML--DSA--65-818cf8.svg)](#kriptografik-garantiler)
 [![Konsensüs](https://img.shields.io/badge/Konsens%C3%BCs-Fair%20Launch%20CPU%20PoW-f59e0b.svg)](#para-politikası)
 
-[English](./README.md) · [Türkçe](./README.tr.md) · [Master Şartname v1.3](./docs/MASTER_SPEC_v1.3.txt)
+[English](./README.md) · [Türkçe](./README.tr.md) · [Lansman & Canlı Al-Sat](https://labs.aifast.com.tr/) · [Blok Gezgini](https://labs.aifast.com.tr/explorer.php) · [Kuantum Web Cüzdanı](https://labs.aifast.com.tr/wallet.php) · [Master Şartname v1.3](./docs/MASTER_SPEC_v1.3.txt)
 
 </div>
+
+---
+
+## Canlı Ağ & Doğrulanmış Kontratlar
+
+- **Lansman & Canlı Takas Portalı:** https://labs.aifast.com.tr/
+- **Kuantum L1 Mainnet (`chain_id = 71400`) Genel HTTPS RPC:** `https://labs.aifast.com.tr/rpc.php`
+- **P2P Seed Düğümü:** `185.254.31.55:19401`
+- **Base Mainnet `wTAKT` (12 Ondalık ERC-20):** `0x3A139a78a979355913e6929A0891Ad62ADEe4E53` ([Basescan Doğrulandı](https://basescan.org/address/0x3A139a78a979355913e6929A0891Ad62ADEe4E53#code))
+- **Base Mainnet `TaktHashchainChannel`:** `0xC3F19993aCF422257044f0211306D3D74EB31639` ([Basescan Doğrulandı](https://basescan.org/address/0xC3F19993aCF422257044f0211306D3D74EB31639#code))
+- **Uniswap v3 Canlı Havuz (`wTAKT / ETH`, %1):** `0x1b72d96A7fBb22aE0B4BAfC921A47CEA68B075a4`
 
 ---
 
