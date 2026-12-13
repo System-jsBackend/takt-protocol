@@ -219,6 +219,10 @@ async function runPoolServer() {
   let currentJob: ActiveJob | null = null;
   let lastChainHeight = 0;
   let lastNetworkDiff = 30;
+  // Blok üretimini 20 sn hedefe kilitle: düşük ağ zorluğunda her share blok olunca
+  // zorluk her blokta 2x artıp zincir kilitleniyordu (14.12 olayı).
+  const BLOCK_PACE_MS = 20_000;
+  let lastAcceptedBlockAt = 0;
 
   async function refreshTemplate() {
     try {
@@ -423,7 +427,14 @@ async function runPoolServer() {
 
         let blockFound = false;
         let blockHash = "";
-        if (hashMeetsDifficulty(powHash, BigInt(job.template.header.difficulty))) {
+        const blockEligible = hashMeetsDifficulty(powHash, BigInt(job.template.header.difficulty));
+        const nowMs = Date.now();
+        if (blockEligible && nowMs - lastAcceptedBlockAt < BLOCK_PACE_MS) {
+          // Pay olarak sayilir; blok olarak gonderilmez (zorluk kacisini engeller).
+          console.log(
+            `[pool] pace: block skipped (${Math.round((nowMs - lastAcceptedBlockAt) / 1000)}s since last block)`
+          );
+        } else if (blockEligible) {
           const solved: BlockTemplate = {
             ...job.template,
             header: { ...job.template.header, nonce: Number(nonce) },
@@ -435,6 +446,7 @@ async function runPoolServer() {
             if (subRes && subRes.accepted) {
               blockFound = true;
               blockHash = solved.hash;
+              lastAcceptedBlockAt = nowMs;
               db.prepare(
                 "INSERT INTO pool_blocks(height, block_hash, finder_address, reward_pulse, created_at) VALUES(?, ?, ?, ?, ?)"
               ).run(solved.header.height, solved.hash, address, solved.header.reward_pulse, now);
