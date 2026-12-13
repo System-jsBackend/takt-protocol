@@ -1,6 +1,7 @@
 # Takt (`TAKT`) Global Launch & Announcement Kit
 
 Live Portal / Explorer / Faucet / Docs: **https://labs.aifast.com.tr/**
+GitHub Repository & Releases: **https://github.com/System-jsBackend/takt-protocol**
 
 ---
 
@@ -9,7 +10,7 @@ Live Portal / Explorer / Faucet / Docs: **https://labs.aifast.com.tr/**
 ```bbcode
 [center][size=24pt][b]TAKT (TAKT)[/b][/size]
 [size=13pt][b]Post-Quantum Digital Money & HTTP 402 AI-to-AI Streaming Payment Protocol[/b][/size]
-[url=https://labs.aifast.com.tr/]Live Explorer & Faucet[/url] | [url=https://labs.aifast.com.tr/docs.php]Technical Docs[/url] | [url=https://labs.aifast.com.tr/spec.txt]Master Spec v1.3[/url] | [url=https://labs.aifast.com.tr/downloads/takt-protocol-v1.3-src.zip]Source Code[/url][/center]
+[url=https://github.com/System-jsBackend/takt-protocol]GitHub[/url] | [url=https://labs.aifast.com.tr/]Live Explorer & Faucet[/url] | [url=https://labs.aifast.com.tr/docs.php]Technical Docs[/url] | [url=https://labs.aifast.com.tr/spec.txt]Master Spec v1.3[/url] | [url=https://labs.aifast.com.tr/downloads/takt-protocol-v1.3-src.zip]Source Code[/url][/center]
 
 [hr]
 [b][size=12pt]What is Takt?[/size][/b]
@@ -45,6 +46,7 @@ cargo run --release --bin takt-node -- --bootnodes 185.254.31.55:19401 --mine
   > Why: L1 fees and block times make per-token/per-chunk AI-to-AI payments impractical, while ECDSA/Ed25519 keys remain exposed to future quantum attacks. Takt opens one L1 channel, streams thousands of chunks off-chain via preimage hashes (`< 1ms` verification, bounded `maxStepDelta`, idempotency cache), and closes on-chain with atomic change refunds. Using `keccak_256` on L2 also makes Base ERC-20 (`wTAKT` / `USDC`) channels 1:1 compatible.
   >
   > Live 2-node testnet explorer, interactive faucet, and 50-chunk live demo: https://labs.aifast.com.tr/
+  > GitHub & Releases: https://github.com/System-jsBackend/takt-protocol
 
 ---
 
@@ -52,6 +54,7 @@ cargo run --release --bin takt-node -- --bootnodes 185.254.31.55:19401 --mine
 
 1/ Introducing **Takt (TAKT)** — Post-Quantum Digital Cash & Sub-Millisecond HTTP 402 Streaming Payments for AI Agents.
 0 premine. 0 admin keys. Built in Rust + TypeScript + Solidity.
+GitHub: https://github.com/System-jsBackend/takt-protocol
 Live Testnet & Faucet: https://labs.aifast.com.tr/
 
 2/ Why? Legacy chains leak value on quantum timelines (ECDSA/Ed25519) AND fail high-frequency AI micro-payments.
@@ -72,6 +75,7 @@ https://labs.aifast.com.tr/docs.php
 
 1/ Karşınızda **Takt (`TAKT`)**: Sıfırdan yazılmış **Kuantum Dirençli (`ML-DSA-65`) Merkeziyetsiz Para** ve **AI Ajanları İçin HTTP 402 Akışlı Mikro-Ödeme Protokolü**.
 %100 Fair Launch (0 ön basım, 0 yönetici anahtarı).
+GitHub: https://github.com/System-jsBackend/takt-protocol
 Canlı Explorer & Faucet: https://labs.aifast.com.tr/
 
 2/ Takt hangi sorunu çözüyor?
@@ -94,5 +98,6 @@ https://labs.aifast.com.tr/docs.php
 - **Decimals:** 12 (`pulse` = `10^-12 TAKT`)
 - **Consensus:** CPU PoW (`TaktRxPoW`) — 20s block target, 0 premine
 - **Explorer:** https://labs.aifast.com.tr/
+- **GitHub Repository:** https://github.com/System-jsBackend/takt-protocol
 - **RPC Endpoint:** `http://185.254.31.55` / P2P Seed `185.254.31.55:19401`
 - **Source Code Archive:** https://labs.aifast.com.tr/downloads/takt-protocol-v1.3-src.zip

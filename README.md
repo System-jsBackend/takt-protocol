@@ -1,6 +1,10 @@
 # Takt (`TAKT`) — Post-Quantum Money & AI-to-AI Streaming Payment Protocol
 
-> **Live Public Testnet, Explorer, Faucet & Docs:** https://labs.aifast.com.tr/
+[![Takt Protocol CI](https://github.com/System-jsBackend/takt-protocol/actions/workflows/ci.yml/badge.svg)](https://github.com/System-jsBackend/takt-protocol/actions/workflows/ci.yml)
+[![Release v1.3.0](https://img.shields.io/github/v/release/System-jsBackend/takt-protocol)](https://github.com/System-jsBackend/takt-protocol/releases/tag/v1.3.0)
+[![License: MIT](https://img.shields.io/badge/License-MIT-lime.svg)](./LICENSE)
+
+> **Live Public Testnet, Explorer, Faucet & Docs:** https://labs.aifast.com.tr/ | **Releases & Binaries:** https://github.com/System-jsBackend/takt-protocol/releases
 
 Takt (`TAKT`) is an open-source, 100% non-custodial, zero-premine **Post-Quantum Layer-1 digital currency** and **HTTP 402 pay-per-chunk micro-payment protocol** purpose-built for both human sovereignty and autonomous AI agent economies.
 
