@@ -12,7 +12,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test --import tsx test/settlement.test.ts"
+    "test": "node --test --import tsx test/settlement.test.ts test/browser-wallet.test.ts"
   },
   "dependencies": {
     "@takt/hashchain": "*",

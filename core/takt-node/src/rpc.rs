@@ -6,7 +6,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
-use takt_core::SignedTransaction;
+use takt_core::{derive_address_from_pubkey, verify_signature, SignedTransaction, TxPayload};
 use tower_http::cors::{Any, CorsLayer};
 
 #[derive(Debug, Deserialize)]
@@ -76,7 +76,7 @@ async fn rpc_handler(
     }
 }
 
-async fn dispatch_method(
+pub async fn dispatch_method(
     shared: &Arc<NodeShared>,
     method: &str,
     params: Value,
@@ -144,6 +144,197 @@ async fn dispatch_method(
                 .ok_or_else(|| "missing 'height'".to_string())?;
             let st = shared.chain.lock().await;
             Ok(serde_json::to_value(st.get_block(height)).unwrap_or(Value::Null))
+        }
+        "takt_getTx" => {
+            let raw_hash = params
+                .get("txHash")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing 'txHash'".to_string())?;
+            let clean = raw_hash.trim().strip_prefix("0x").unwrap_or(raw_hash.trim()).to_lowercase();
+            if clean.len() != 64 || hex::decode(&clean).is_err() {
+                return Err("invalid 'txHash': expected 64 hex chars".into());
+            }
+
+            {
+                let mp = shared.mempool.lock().await;
+                for tx in mp.iter() {
+                    if tx.tx_hash().ok().map(hex::encode).as_deref() == Some(clean.as_str()) {
+                        return Ok(json!({
+                            "found": true,
+                            "confirmed": false,
+                            "blockHeight": Value::Null,
+                            "confirmations": 0,
+                            "timestamp": Value::Null,
+                            "txHash": clean,
+                            "tx": tx,
+                        }));
+                    }
+                }
+            }
+
+            let st = shared.chain.lock().await;
+            if st.has_any_blocks() {
+                let tip = st.state.height;
+                for h in (0..=tip).rev() {
+                    if let Some(block) = st.get_block(h) {
+                        for tx in &block.txs {
+                            if tx.tx_hash().ok().map(hex::encode).as_deref() == Some(clean.as_str())
+                            {
+                                return Ok(json!({
+                                    "found": true,
+                                    "confirmed": true,
+                                    "blockHeight": h,
+                                    "confirmations": tip - h + 1,
+                                    "timestamp": block.header.timestamp,
+                                    "txHash": clean,
+                                    "tx": tx,
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+
+            Ok(json!({
+                "found": false,
+                "txHash": clean,
+            }))
+        }
+        "takt_listAddressTxs" => {
+            let addr = params
+                .get("address")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing 'address'".to_string())?
+                .trim();
+            let limit = params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(30)
+                .clamp(1, 100) as usize;
+
+            let mut out: Vec<Value> = Vec::new();
+            let mempool_snapshot = {
+                let mp = shared.mempool.lock().await;
+                mp.clone()
+            };
+
+            let tx_direction = |tx: &SignedTransaction| -> Option<&'static str> {
+                match &tx.payload {
+                    TxPayload::Transfer {
+                        sender, recipient, ..
+                    }
+                    | TxPayload::OpenChannel {
+                        sender, recipient, ..
+                    } => {
+                        let is_s = sender == addr;
+                        let is_r = recipient == addr;
+                        match (is_s, is_r) {
+                            (true, true) => Some("self"),
+                            (true, false) => Some("out"),
+                            (false, true) => Some("in"),
+                            (false, false) => None,
+                        }
+                    }
+                    TxPayload::CloseChannel { .. } | TxPayload::RefundChannel { .. } => {
+                        let signer = hex::decode(&tx.public_key_hex)
+                            .ok()
+                            .and_then(|pk| derive_address_from_pubkey(&pk).ok());
+                        if signer.as_deref() == Some(addr) {
+                            Some("out")
+                        } else {
+                            None
+                        }
+                    }
+                }
+            };
+
+            for tx in mempool_snapshot.iter().rev() {
+                if out.len() >= limit {
+                    break;
+                }
+                if let Some(dir) = tx_direction(tx) {
+                    let tx_hash = tx.tx_hash().ok().map(hex::encode).unwrap_or_default();
+                    out.push(json!({
+                        "txHash": tx_hash,
+                        "confirmed": false,
+                        "blockHeight": Value::Null,
+                        "timestamp": Value::Null,
+                        "chainId": tx.chain_id,
+                        "nonce": tx.nonce,
+                        "direction": dir,
+                        "payload": tx.payload,
+                    }));
+                }
+            }
+
+            let st = shared.chain.lock().await;
+            if st.has_any_blocks() && out.len() < limit {
+                let tip = st.state.height;
+                for h in (0..=tip).rev() {
+                    if out.len() >= limit {
+                        break;
+                    }
+                    if let Some(block) = st.get_block(h) {
+                        for tx in block.txs.iter().rev() {
+                            if out.len() >= limit {
+                                break;
+                            }
+                            if let Some(dir) = tx_direction(tx) {
+                                let tx_hash =
+                                    tx.tx_hash().ok().map(hex::encode).unwrap_or_default();
+                                out.push(json!({
+                                    "txHash": tx_hash,
+                                    "confirmed": true,
+                                    "blockHeight": h,
+                                    "timestamp": block.header.timestamp,
+                                    "chainId": tx.chain_id,
+                                    "nonce": tx.nonce,
+                                    "direction": dir,
+                                    "payload": tx.payload,
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+
+            Ok(json!({
+                "address": addr,
+                "txs": out,
+            }))
+        }
+        "takt_verifyMessage" => {
+            let addr = params
+                .get("address")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing 'address'".to_string())?
+                .trim();
+            let msg_hex = params
+                .get("messageHex")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing 'messageHex'".to_string())?;
+            let pk_hex = params
+                .get("publicKeyHex")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing 'publicKeyHex'".to_string())?;
+            let sig_hex = params
+                .get("signatureHex")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing 'signatureHex'".to_string())?;
+
+            let msg = hex::decode(msg_hex.trim().strip_prefix("0x").unwrap_or(msg_hex.trim()))
+                .map_err(|e| format!("invalid messageHex: {e}"))?;
+            let pk = hex::decode(pk_hex.trim().strip_prefix("0x").unwrap_or(pk_hex.trim()))
+                .map_err(|e| format!("invalid publicKeyHex: {e}"))?;
+            let sig = hex::decode(sig_hex.trim().strip_prefix("0x").unwrap_or(sig_hex.trim()))
+                .map_err(|e| format!("invalid signatureHex: {e}"))?;
+
+            let derived = derive_address_from_pubkey(&pk).ok();
+            let valid = derived.as_deref() == Some(addr) && verify_signature(&msg, &sig, &pk);
+            Ok(json!({
+                "valid": valid,
+                "address": addr,
+            }))
         }
         "takt_submitTx" => {
             let tx: SignedTransaction = if let Some(tx_val) = params.get("tx") {

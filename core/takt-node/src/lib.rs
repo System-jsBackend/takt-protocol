@@ -351,6 +351,11 @@ impl NodeShared {
         {
             let st = self.chain.lock().await;
             chain_id = st.state.chain_id;
+            if chain_id == takt_core::MAINNET_CHAIN_ID {
+                return Err(
+                    "faucet is permanently disabled on Takt Mainnet (chain_id=71400)".into(),
+                );
+            }
             let confirmed_nonce = st.state.get_nonce(&self.miner_keypair.address);
             let pending = self.pending_nonce_for(&self.miner_keypair.address).await;
             next_nonce = confirmed_nonce.max(pending);
