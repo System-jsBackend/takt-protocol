@@ -10,9 +10,22 @@
 [![Consensus](https://img.shields.io/badge/Consensus-Fair%20Launch%20CPU%20PoW-f59e0b.svg)](#monetary-policy)
 [![Stack](https://img.shields.io/badge/Stack-Rust%20%7C%20TypeScript%20%7C%20Solidity-e2e8f0.svg)](#repository-structure)
 
-[English](./README.md) · [Türkçe](./README.tr.md) · [Master Specification v1.3](./docs/MASTER_SPEC_v1.3.txt) · [Launch Kit](./docs/LAUNCH_KIT.md)
+[English](./README.md) · [Türkçe](./README.tr.md) · [Live Mainnet Explorer](https://labs.aifast.com.tr/explorer.php) · [Non-Custodial Web Wallet](https://labs.aifast.com.tr/wallet.php) · [Master Spec v1.3](./docs/MASTER_SPEC_v1.3.txt)
 
 </div>
+
+---
+
+## Live Mainnet (`chain_id = 71400`)
+
+- **Genesis Hash (Block `#0`):** `33f002e8dfc08230f10f2f0f57030045e6c820af4c6a71aaa3596fc0080649c7`
+- **Public P2P Seed Node:** `185.254.31.55:19401`
+- **Live Explorer:** https://labs.aifast.com.tr/explorer.php
+- **Non-Custodial ML-DSA-65 Web Wallet:** https://labs.aifast.com.tr/wallet.php
+- **Join as a CPU Miner:**
+  ```bash
+  ./takt-node --chain-id 71400 --bootnodes 185.254.31.55:19401 --data-dir ./takt-mainnet --mine --threads 2
+  ```
 
 ---
 
