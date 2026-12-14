@@ -13,8 +13,8 @@ import {
 const PORT = Number(process.env.TAKT_POOL_PORT ?? "19470");
 const TAKT_RPC_URL = process.env.TAKT_RPC_URL ?? "http://127.0.0.1:19400/rpc";
 const DATA_DIR = process.env.TAKT_POOL_DATA_DIR ?? "C:\\tools\\takt-pool";
-const POOL_FEE_BPS = 100n; // 1.00%
-const MIN_PAYOUT_PULSE = 1_000_000_000_000n; // 1 TAKT
+const POOL_FEE_BPS = 300n; // 3.00%
+const MIN_PAYOUT_PULSE = 5_000_000_000_000n; // 5 TAKT
 const SHARE_DIFFICULTY = BigInt(process.env.TAKT_SHARE_DIFFICULTY ?? "6");
 const PPLNS_WINDOW = 200;
 
