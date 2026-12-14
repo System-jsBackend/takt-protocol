@@ -27,7 +27,7 @@
 - **One-Click CPU Miner Bundles (`v1.3.4`):** [Windows 64-bit (`.zip`)](https://labs.aifast.com.tr/downloads/takt-miner-v1.3.4-win64.zip) · [Linux x64 (`.tar.gz`)](https://labs.aifast.com.tr/downloads/takt-miner-v1.3.4-linux-x64.tar.gz) · [SHA256SUMS.txt](https://labs.aifast.com.tr/downloads/SHA256SUMS.txt)
 - **Official Shared CPU Mining Pool (PPLNS, 1% fee, MiningPoolStats API):** https://labs.aifast.com.tr/mining-pool.php · [Pool Stats JSON](https://labs.aifast.com.tr/mining-pool-api.php?action=stats) · [Zero-Dep Pool Miner](https://labs.aifast.com.tr/downloads/takt-pool-miner.mjs)
 - **Brand assets:** [`brand/`](./brand) — SVG + 512/256/128/64/32 PNG + Trust Wallet asset bundle
-- **wTAKT logo (512):** https://labs.aifast.com.tr/assets/takt/takt-logo-512.png
+- **wTAKT logo (512):** https://labs.aifast.com.tr/assets/takt/wtakt-logo-512.png
 - **Token list (Uniswap Labs schema):** https://labs.aifast.com.tr/takt-tokenlist.json
 - **Circulating supply API:** https://labs.aifast.com.tr/api.php?action=supply
 - **Contact:** GitHub Issues · Security Advisories · https://labs.aifast.com.tr/
