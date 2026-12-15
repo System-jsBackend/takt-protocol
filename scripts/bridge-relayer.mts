@@ -525,15 +525,19 @@ async function runRelayerDaemon() {
       return cachedSupplyPulse;
     }
     try {
-      const sup = (await pubClient.readContract({
-        address: wTaktAddress!,
-        abi: wtArt.abi,
-        functionName: "totalSupply",
-      })) as bigint;
-      cachedSupplyPulse = BigInt(sup);
+      const sup = await Promise.race([
+        pubClient.readContract({
+          address: wTaktAddress!,
+          abi: wtArt.abi,
+          functionName: "totalSupply",
+        }).then((v) => BigInt(v as bigint)),
+        new Promise<bigint>((resolve) => setTimeout(() => resolve(cachedSupplyPulse), 1500)),
+      ]);
+      if (sup > 0n) cachedSupplyPulse = sup;
       cachedSupplyAt = nowMs;
       return cachedSupplyPulse;
     } catch {
+      cachedSupplyAt = nowMs;
       return cachedSupplyPulse;
     }
   }
