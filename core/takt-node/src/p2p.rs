@@ -220,7 +220,11 @@ async fn handle_peer_stream(
                                 };
                                 local_h.saturating_sub(fork_probe)
                             } else {
-                                local_h
+                                // Gecersiz/uyumsuz dal icin sonsuz "geriye sorma" dongusunu kes:
+                                // 4096'ya kadar denedikten sonra bekle, periyodik senkron (10 sn)
+                                // devralsin. Aksi halde her yanitta genesis'ten replay tetiklenir.
+                                fork_probe = 0;
+                                local_h.saturating_add(1)
                             };
                             let req = P2pMessage::GetBlocks { from_height: from };
                             let bytes = serde_json::to_vec(&req).unwrap_or_default();

@@ -26,6 +26,9 @@ pub struct PersistentChain {
     pub db: Db,
     pub state: ChainState,
     pub seen_txs: HashSet<String>,
+    /// Deterministik olarak gecersiz bulunan catallanma dallarinin kok blok hash'leri
+    /// (bellekte; her acilista bos). Tekrar tekrar genesis'ten replay yapilmasini onler.
+    pub rejected_branches: HashSet<String>,
 }
 
 impl PersistentChain {
@@ -55,6 +58,7 @@ impl PersistentChain {
             db,
             state,
             seen_txs: HashSet::new(),
+            rejected_branches: HashSet::new(),
         })
     }
 
@@ -468,16 +472,29 @@ impl NodeShared {
         if branch[0].header.prev_hash != anc_block.hash {
             return 0;
         }
+        // Daha once deterministik olarak GECERSIZ bulunan dal kokunu tekrar oynatma.
+        // (Aksi halde peer her yeni blokta genesis'ten replay tetikleyip dugumu kilitler.)
+        if st.rejected_branches.contains(&branch[0].hash) {
+            return 0;
+        }
         if tip.saturating_sub(anc_h) > MAX_REORG_DEPTH {
             return 0;
         }
 
         let mut new_state = match st.rebuild_state_upto(anc_h, now) {
             Ok(s) => s,
-            Err(_) => return 0,
+            Err(_) => {
+                st.rejected_branches.insert(branch[0].hash.clone());
+                return 0;
+            }
         };
         for b in branch.iter() {
-            if new_state.apply_block_at(b, now).is_err() {
+            if let Err(e) = new_state.apply_block_at(b, now) {
+                // Deterministik konsensus hatasi -> dal kokunu kalici olarak isaretle.
+                // "too far in the future" saate bagli olabilir; onu isaretleme.
+                if !e.to_string().contains("too far in the future") {
+                    st.rejected_branches.insert(branch[0].hash.clone());
+                }
                 return 0;
             }
         }
