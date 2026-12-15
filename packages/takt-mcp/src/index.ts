@@ -27,11 +27,17 @@ interface LocalChannelSession {
  */
 export class TaktMcpRuntime {
   public readonly adapter: SettlementAdapter;
+  public readonly dailyLimitPulse: bigint;
   private readonly wallets = new Map<string, TaktWallet>();
   private readonly channels = new Map<string, LocalChannelSession>();
+  private spentDayKey = new Date().toISOString().slice(0, 10);
+  private spentTodayPulse = 0n;
 
-  constructor(adapter?: SettlementAdapter) {
+  constructor(adapter?: SettlementAdapter, dailyLimitTakt?: number) {
     this.adapter = adapter ?? new MockTaktL1Adapter(process.env.TAKT_DB_PATH || ":memory:");
+    const rawLimit = dailyLimitTakt ?? Number(process.env.TAKT_DAILY_LIMIT_TAKT ?? "5");
+    const safeTakt = Number.isFinite(rawLimit) && rawLimit > 0 ? BigInt(Math.floor(rawLimit)) : 5n;
+    this.dailyLimitPulse = safeTakt * PULSE_PER_TAKT;
   }
 
   async createWallet(faucetTestAmountPulse?: bigint): Promise<{ address: string; publicKeyHex: string }> {
@@ -127,6 +133,16 @@ export class TaktMcpRuntime {
       throw new Error(`Channel ${params.channelId} exhausted (${ch.chain.maxSteps} steps used)`);
     }
 
+    const today = new Date().toISOString().slice(0, 10);
+    if (today !== this.spentDayKey) {
+      this.spentDayKey = today;
+      this.spentTodayPulse = 0n;
+    }
+    if (this.spentTodayPulse + ch.unitPrice > this.dailyLimitPulse) {
+      const limitTakt = (this.dailyLimitPulse / PULSE_PER_TAKT).toString();
+      throw new Error(`Daily TAKT spend limit reached (${limitTakt} TAKT/day). Set TAKT_DAILY_LIMIT_TAKT to adjust.`);
+    }
+
     const step = ch.nextStep;
     const preimageHex = ch.chain.getPreimageHex(step);
     const resp = await fetch(params.url, {
@@ -142,6 +158,7 @@ export class TaktMcpRuntime {
     const text = await resp.text();
     if (resp.ok) {
       ch.nextStep = step + 1;
+      this.spentTodayPulse += ch.unitPrice;
     }
     return { status: resp.status, stepUsed: step, body: text };
   }
