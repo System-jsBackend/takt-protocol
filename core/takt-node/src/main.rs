@@ -132,6 +132,34 @@ async fn main() {
         .expect("failed to bind P2P listener");
     tokio::spawn(run_p2p_listener(p2p_listener, shared.clone()));
 
+    tokio::spawn(async {
+        let current = env!("CARGO_PKG_VERSION");
+        loop {
+            if let Ok(out) = tokio::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
+                .args(["-fsSL", "--max-time", "4", "https://labs.aifast.com.tr/version.json"])
+                .output()
+                .await
+            {
+                if out.status.success() {
+                    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                        if let Some(latest) = v.get("nodeVersion").and_then(|x| x.as_str()) {
+                            if latest != current {
+                                let url = v.get("releaseUrl").and_then(|x| x.as_str()).unwrap_or("https://labs.aifast.com.tr/releases.php");
+                                println!("[UPDATE] New takt-node version v{} available (running v{}): {}", latest, current, url);
+                            }
+                        }
+                        if let Some(notice) = v.get("notice").and_then(|x| x.as_str()) {
+                            if !notice.trim().is_empty() {
+                                println!("[NETWORK NOTICE] {}", notice);
+                            }
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1800)).await;
+        }
+    });
+
     if !bootnodes.is_empty() {
         println!("Connecting to bootnodes: {:?}", bootnodes);
         tokio::spawn(run_bootnode_connector(bootnodes, shared.clone()));
