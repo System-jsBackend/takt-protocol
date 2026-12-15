@@ -304,15 +304,27 @@ async function runPoolServer() {
         if (pending < MIN_PAYOUT_PULSE) continue;
         if (poolBal < pending + BASE_TX_FEE_PULSE) break;
 
-        const nonce = await l1.getNonce(poolWallet.address);
-        const signed = browserWallet.signTransfer({
-          seedHex: poolWallet.seedHex,
-          chainId: MAINNET_CHAIN_ID,
-          nonce,
-          recipient: m.address,
-          amountPulse: pending,
-        });
-        const res = await l1.rpc<{ txHash: string }>("takt_submitTx", { tx: signed.signedTx });
+        let nonce = await l1.getNonce(poolWallet.address);
+        const submitWithNonce = async (txNonce: bigint) => {
+          const signed = browserWallet.signTransfer({
+            seedHex: poolWallet.seedHex,
+            chainId: MAINNET_CHAIN_ID,
+            nonce: txNonce,
+            recipient: m.address,
+            amountPulse: pending,
+          });
+          return l1.rpc<{ txHash: string }>("takt_submitTx", { tx: signed.signedTx });
+        };
+        let res: { txHash: string };
+        try {
+          res = await submitWithNonce(nonce);
+        } catch (err) {
+          const msg = (err as Error).message || "";
+          const match = msg.match(/expected\s+(\d+)/i);
+          if (!match) throw err;
+          nonce = BigInt(match[1]);
+          res = await submitWithNonce(nonce);
+        }
         const now = Math.floor(Date.now() / 1000);
         const newPaid = BigInt(m.paid_pulse) + pending;
         db.prepare("UPDATE miners SET pending_pulse = '0', paid_pulse = ? WHERE address = ?").run(
