@@ -168,12 +168,12 @@ async function runRelayerDaemon() {
     : ((process.env.RELAYER_SIGNER_ADDRESS ?? "0xfB11e6DCdC84E73d4a32293d2585c51c45C6fF85") as Address);
   const transport = evmChainId === 8453
     ? fallback([
-        viemHttp(evmRpc),
-        viemHttp("https://base-rpc.publicnode.com"),
-        viemHttp("https://1rpc.io/base"),
-        viemHttp("https://mainnet.base.org"),
+        viemHttp("https://base-rpc.publicnode.com", { timeout: 2500, retryCount: 1 }),
+        viemHttp("https://1rpc.io/base", { timeout: 2500, retryCount: 1 }),
+        viemHttp("https://base.llamarpc.com", { timeout: 2500, retryCount: 0 }),
+        viemHttp(evmRpc, { timeout: 2500, retryCount: 0 }),
       ])
-    : viemHttp(evmRpc);
+    : viemHttp(evmRpc, { timeout: 3000, retryCount: 1 });
   const pubClient = createPublicClient({ chain: customChain, transport });
   const walClient = evmAccount
     ? createWalletClient({ account: evmAccount, chain: customChain, transport })
@@ -245,17 +245,30 @@ async function runRelayerDaemon() {
   const VIP_FEE_BPS = 100n; // 1% VIP fee (90% discount for >= 5 wTAKT holders)
   const feeWallet = deriveDepositWallet("0x000000000000000000000000000000000000f3e1");
 
+  const feeTierCache = new Map<string, { wTaktBal: bigint; at: number }>();
+
   async function getBridgeFeeTier(evmAddr: string) {
     let wTaktBal = 0n;
-    if (wTaktAddress && /^0x[0-9a-fA-F]{40}$/.test(evmAddr)) {
-      wTaktBal = (await pubClient
-        .readContract({
-          address: wTaktAddress,
-          abi: wtArt.abi,
-          functionName: "balanceOf",
-          args: [evmAddr as Address],
-        })
-        .catch(() => 0n)) as bigint;
+    const key = evmAddr.toLowerCase();
+    if (wTaktAddress && /^0x[0-9a-f]{40}$/.test(key)) {
+      const cached = feeTierCache.get(key);
+      if (cached && Date.now() - cached.at < 30_000) {
+        wTaktBal = cached.wTaktBal;
+      } else {
+        wTaktBal = await Promise.race([
+          pubClient
+            .readContract({
+              address: wTaktAddress,
+              abi: wtArt.abi,
+              functionName: "balanceOf",
+              args: [key as Address],
+            })
+            .then((v) => v as bigint)
+            .catch(() => cached?.wTaktBal ?? 0n),
+          new Promise<bigint>((resolve) => setTimeout(() => resolve(cached?.wTaktBal ?? 0n), 1500)),
+        ]);
+        feeTierCache.set(key, { wTaktBal, at: Date.now() });
+      }
     }
     const isVip = wTaktBal >= VIP_WTAKT_THRESHOLD_PULSE;
     const feeBps = isVip ? VIP_FEE_BPS : STANDARD_FEE_BPS;
