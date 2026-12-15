@@ -12,7 +12,7 @@
 [![Consensus](https://img.shields.io/badge/Consensus-Fair%20Launch%20CPU%20PoW-f59e0b.svg)](#monetary-policy)
 [![Stack](https://img.shields.io/badge/Stack-Rust%20%7C%20TypeScript%20%7C%20Solidity-e2e8f0.svg)](#repository-structure)
 
-[English](./README.md) · [Türkçe](./README.tr.md) · [Launch & Swap Portal](https://labs.aifast.com.tr/) · [Live Mainnet Explorer](https://labs.aifast.com.tr/explorer.php) · [Non-Custodial Web Wallet](https://labs.aifast.com.tr/wallet.php) · [Master Spec v1.3](./docs/MASTER_SPEC_v1.3.txt)
+[English](./README.md) · [Türkçe](./README.tr.md) · [Telegram Community](https://t.me/taktglobal) · [Launch & Swap Portal](https://labs.aifast.com.tr/) · [Live Mainnet Explorer](https://labs.aifast.com.tr/explorer.php) · [Non-Custodial Web Wallet](https://labs.aifast.com.tr/wallet.php) · [Master Spec v1.3](./docs/MASTER_SPEC_v1.3.txt)
 
 </div>
 
