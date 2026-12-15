@@ -240,6 +240,27 @@ async function runRelayerDaemon() {
   }
 
   const MIN_SWEEP_PULSE = 10_000_000_000n; // 0.01 TAKT minimum bridge deposit
+  const VIP_WTAKT_THRESHOLD_PULSE = 5_000_000_000_000n; // 5 wTAKT on Base unlocks 1% VIP bridge fee
+  const STANDARD_FEE_BPS = 1000n; // 10% standard fee (L1 -> Base)
+  const VIP_FEE_BPS = 100n; // 1% VIP fee (90% discount for >= 5 wTAKT holders)
+  const feeWallet = deriveDepositWallet("0x000000000000000000000000000000000000f3e1");
+
+  async function getBridgeFeeTier(evmAddr: string) {
+    let wTaktBal = 0n;
+    if (wTaktAddress && /^0x[0-9a-fA-F]{40}$/.test(evmAddr)) {
+      wTaktBal = (await pubClient
+        .readContract({
+          address: wTaktAddress,
+          abi: wtArt.abi,
+          functionName: "balanceOf",
+          args: [evmAddr as Address],
+        })
+        .catch(() => 0n)) as bigint;
+    }
+    const isVip = wTaktBal >= VIP_WTAKT_THRESHOLD_PULSE;
+    const feeBps = isVip ? VIP_FEE_BPS : STANDARD_FEE_BPS;
+    return { isVip, feeBps, wTaktBal };
+  }
   const burnEvent = parseAbiItem(
     "event BurnedToTaktL1(address indexed from, uint256 amountPulse, bytes32 indexed taktRecipientHash32, string taktBech32)"
   );
@@ -269,22 +290,48 @@ async function runRelayerDaemon() {
         const balPulse = await l1.getBalance(acc.deposit_takt_address);
         if (balPulse >= MIN_SWEEP_PULSE) {
           const depWallet = deriveDepositWallet(acc.evm_address);
-          const nonce = await l1.getNonce(depWallet.address);
-          const netPulse = balPulse - BASE_TX_FEE_PULSE;
+          let nonce = await l1.getNonce(depWallet.address);
+          const tier = await getBridgeFeeTier(acc.evm_address);
+          const netAvailable = balPulse - BASE_TX_FEE_PULSE;
+          const rawFeePulse = (netAvailable * tier.feeBps) / 10_000n;
+          const hasSplitFee = rawFeePulse > BASE_TX_FEE_PULSE && netAvailable - rawFeePulse > 0n;
+          const mintPulse = hasSplitFee ? netAvailable - rawFeePulse : netAvailable;
+          const feeSendPulse = hasSplitFee ? rawFeePulse - BASE_TX_FEE_PULSE : 0n;
+
           const signed = browserWallet.signTransfer({
             seedHex: depWallet.seedHex,
             chainId: MAINNET_CHAIN_ID,
             nonce,
             recipient: vault.address,
-            amountPulse: netPulse,
+            amountPulse: mintPulse,
           });
           const submitted = await l1.rpc<{ txHash: string }>("takt_submitTx", { tx: signed.signedTx });
+          if (feeSendPulse > 0n) {
+            nonce += 1;
+            const feeSigned = browserWallet.signTransfer({
+              seedHex: depWallet.seedHex,
+              chainId: MAINNET_CHAIN_ID,
+              nonce,
+              recipient: feeWallet.address,
+              amountPulse: feeSendPulse,
+            });
+            await l1.rpc<{ txHash: string }>("takt_submitTx", { tx: feeSigned.signedTx }).catch(() => null);
+          }
+          const feeLabel = tier.isVip ? "%1 VIP" : "%10 Standart";
           db.prepare(
             `INSERT INTO bridge_transfers
              (direction, evm_address, takt_address, amount_pulse, l1_tx_hash, evm_tx_hash, status, note, created_at, updated_at)
-             VALUES ('L1_TO_EVM', ?, ?, ?, ?, NULL, 'WAIT_L1_CONFIRM', 'L1 rezerv kasasına aktarım onayı bekleniyor', ?, ?)`
-          ).run(acc.evm_address, acc.deposit_takt_address, netPulse.toString(), submitted.txHash, now, now);
-          console.log(`[bridge] Sweeping ${pulseToTaktStr(netPulse)} TAKT from ${acc.deposit_takt_address} -> Vault (tx=${submitted.txHash})`);
+             VALUES ('L1_TO_EVM', ?, ?, ?, ?, NULL, 'WAIT_L1_CONFIRM', ?, ?, ?)`
+          ).run(
+            acc.evm_address,
+            acc.deposit_takt_address,
+            mintPulse.toString(),
+            submitted.txHash,
+            `L1 rezerv kasasına aktarım onayı bekleniyor (${feeLabel} köprü ücreti)`,
+            now,
+            now
+          );
+          console.log(`[bridge] Sweeping ${pulseToTaktStr(mintPulse)} TAKT (${feeLabel}) from ${acc.deposit_takt_address} -> Vault (tx=${submitted.txHash})`);
         }
       }
 
@@ -507,7 +554,10 @@ async function runRelayerDaemon() {
         for await (const chunk of req) body += chunk;
         const parsed = JSON.parse(body || "{}") as { evmAddress?: string };
         const acc = getOrCreateDepositAccount(String(parsed.evmAddress ?? ""));
-        const pendingPulse = await l1.getBalance(acc.deposit_takt_address).catch(() => 0n);
+        const [pendingPulse, tier] = await Promise.all([
+          l1.getBalance(acc.deposit_takt_address).catch(() => 0n),
+          getBridgeFeeTier(acc.evm_address),
+        ]);
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
@@ -519,6 +569,14 @@ async function runRelayerDaemon() {
             wTaktAddress,
             evmChainId,
             minDepositTakt: "0.01",
+            feeTier: {
+              isVip: tier.isVip,
+              feePct: tier.isVip ? 1 : 10,
+              standardFeePct: 10,
+              vipFeePct: 1,
+              vipMinWTakt: "5",
+              wTaktBalance: pulseToTaktStr(tier.wTaktBal),
+            },
           })
         );
         return;
@@ -557,14 +615,25 @@ async function runRelayerDaemon() {
 
       // Default: GET /status
       const evmParam = (u.searchParams.get("evm") ?? "").trim().toLowerCase();
-      let personal: { evmAddress: string; depositTaktAddress: string; depositPendingTakt: string } | null = null;
+      let personal: { evmAddress: string; depositTaktAddress: string; depositPendingTakt: string; feeTier?: any } | null = null;
       if (/^0x[0-9a-f]{40}$/.test(evmParam)) {
         const acc = getOrCreateDepositAccount(evmParam);
-        const depBal = await l1.getBalance(acc.deposit_takt_address).catch(() => 0n);
+        const [depBal, tier] = await Promise.all([
+          l1.getBalance(acc.deposit_takt_address).catch(() => 0n),
+          getBridgeFeeTier(acc.evm_address),
+        ]);
         personal = {
           evmAddress: acc.evm_address,
           depositTaktAddress: acc.deposit_takt_address,
           depositPendingTakt: pulseToTaktStr(depBal),
+          feeTier: {
+            isVip: tier.isVip,
+            feePct: tier.isVip ? 1 : 10,
+            standardFeePct: 10,
+            vipFeePct: 1,
+            vipMinWTakt: "5",
+            wTaktBalance: pulseToTaktStr(tier.wTaktBal),
+          },
         };
       }
 
