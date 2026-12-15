@@ -11,7 +11,7 @@
 [![İmzalar](https://img.shields.io/badge/Kuantum%20Kripto-NIST%20FIPS%20204%20ML--DSA--65-818cf8.svg)](#kriptografik-garantiler)
 [![Konsensüs](https://img.shields.io/badge/Konsens%C3%BCs-Fair%20Launch%20CPU%20PoW-f59e0b.svg)](#para-politikası)
 
-[English](./README.md) · [Türkçe](./README.tr.md) · [Lansman & Canlı Al-Sat](https://labs.aifast.com.tr/) · [Blok Gezgini](https://labs.aifast.com.tr/explorer.php) · [Kuantum Web Cüzdanı](https://labs.aifast.com.tr/wallet.php) · [Master Şartname v1.3](./docs/MASTER_SPEC_v1.3.txt)
+[English](./README.md) · [Türkçe](./README.tr.md) · [Telegram Topluluğu](https://t.me/taktglobal) · [Lansman & Canlı Al-Sat](https://labs.aifast.com.tr/) · [Blok Gezgini](https://labs.aifast.com.tr/explorer.php) · [Kuantum Web Cüzdanı](https://labs.aifast.com.tr/wallet.php) · [Master Şartname v1.3](./docs/MASTER_SPEC_v1.3.txt)
 
 </div>
 
