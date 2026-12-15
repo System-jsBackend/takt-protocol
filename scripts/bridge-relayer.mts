@@ -439,8 +439,11 @@ async function runRelayerDaemon() {
         );
       } else {
         lastBlock = BigInt(metaRow.v);
-        if (latestBlock < lastBlock) {
-          lastBlock = 0n;
+        if (latestBlock < lastBlock || (evmChainId === 8453 && latestBlock - lastBlock > 10_000n)) {
+          lastBlock = evmChainId === 8453 && latestBlock > 500n ? latestBlock - 500n : 0n;
+          db.prepare("INSERT INTO meta(k, v) VALUES('last_evm_block', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(
+            lastBlock.toString()
+          );
         }
       }
 
