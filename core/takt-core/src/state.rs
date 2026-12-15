@@ -5,7 +5,7 @@ use crate::constants::{
 use crate::crypto::{
     derive_address_from_pubkey, keccak_256, sha3_256, verify_keccak_chain, verify_signature,
 };
-use crate::pow::{eval_takt_rx_pow, hash_meets_difficulty, next_difficulty};
+use crate::pow::{effective_difficulty, eval_takt_rx_pow, hash_meets_difficulty, next_difficulty};
 use crate::wire::{decode_hex32, derive_channel_id, SignedTransaction, TxPayload, WireError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -573,7 +573,12 @@ impl ChainState {
         next.total_minted_pulse = next.total_minted_pulse.saturating_add(base_reward);
 
         // self.difficulty her zaman BIR SONRAKI blogun zorlugudur (apply_block sonunda guncellenir).
-        let expected_diff = if next_height == 0 { 16 } else { self.difficulty };
+        let prev_ts = self.recent_timestamps.last().copied().unwrap_or(0);
+        let expected_diff = if next_height == 0 {
+            16
+        } else {
+            effective_difficulty(self.difficulty, prev_ts, timestamp)
+        };
         let tx_root = Self::compute_tx_root(&accepted)?;
         let state_root = next.compute_state_root();
         let header = BlockHeader {
@@ -619,7 +624,12 @@ impl ChainState {
 
         // P0: zorluk alani agin bekledigi degerle BIREBIR ayni olmali.
         // Aksi halde bir peer "difficulty=1" yazip sifir isle blok uretebilir.
-        let expected_diff = if is_genesis { 16 } else { self.difficulty };
+        let prev_ts = self.recent_timestamps.last().copied().unwrap_or(0);
+        let expected_diff = if is_genesis {
+            16
+        } else {
+            effective_difficulty(self.difficulty, prev_ts, block.header.timestamp)
+        };
         if block.header.difficulty != expected_diff {
             return Err(StateError::InvalidBlock(format!(
                 "difficulty mismatch: expected {expected_diff}, got {}",
@@ -1186,5 +1196,51 @@ mod tests {
         mine_block(&mut bad_root);
         let err = state.apply_block(&bad_root).unwrap_err().to_string();
         assert!(err.contains("tx_root mismatch"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_time_decay_lowers_difficulty_after_stall() {
+        use crate::constants::DIFFICULTY_DECAY_ACTIVATION_TS;
+
+        let miner = generate_keypair_from_seed([8u8; 32]).unwrap();
+        let mut state = ChainState::new(TESTNET_CHAIN_ID);
+        let genesis = ChainState::genesis_block(TESTNET_CHAIN_ID, &miner.address, 1_700_000_000);
+        state.apply_block(&genesis).unwrap();
+
+        // Zinciri aktivasyon anina kadar kazmak yerine yalnizca zorluk kuralini test edecek
+        // durumu kur (aktivasyon oncesi son blok).
+        let last_ts = DIFFICULTY_DECAY_ACTIVATION_TS - 100;
+        state.height = 5_000;
+        state.tip_hash = "ab".repeat(32);
+        state.difficulty = 13_428_736;
+        state.recent_timestamps = vec![last_ts];
+        state.cumulative_work = 0;
+
+        // 900 sn'lik sessizlik: zorluk tabana inmeli (13.4M -> 16).
+        let stalled_ts = last_ts + 900;
+        assert!(stalled_ts > DIFFICULTY_DECAY_ACTIVATION_TS);
+        let (mut b, _) = state
+            .build_candidate_block(&miner.address, vec![], stalled_ts)
+            .unwrap();
+        assert_eq!(b.header.difficulty, 16, "uzun boslukta zorluk tabana inmeli");
+        mine_block(&mut b);
+        state.apply_block_at(&b, stalled_ts + 5).unwrap();
+        assert_eq!(state.height, 5_001);
+
+        // Bosluk olmadan (20 sn) zorluk dusurulemez: dusuk zorluklu blok reddedilir.
+        let next_ts = stalled_ts + 20;
+        let (mut fast, _) = state
+            .build_candidate_block(&miner.address, vec![], next_ts)
+            .unwrap();
+        let honest_difficulty = fast.header.difficulty;
+        fast.header.difficulty = 16;
+        mine_block(&mut fast);
+        if honest_difficulty != 16 {
+            let err = state
+                .apply_block_at(&fast, next_ts + 5)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("difficulty mismatch"), "unexpected error: {err}");
+        }
     }
 }

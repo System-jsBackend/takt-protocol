@@ -1,4 +1,7 @@
-use crate::constants::BLOCK_TIME_SEC;
+use crate::constants::{
+    BLOCK_TIME_SEC, DIFFICULTY_DECAY_ACTIVATION_TS, DIFFICULTY_DECAY_FLOOR,
+    DIFFICULTY_DECAY_GRACE_SEC, DIFFICULTY_DECAY_MAX_HALVINGS, DIFFICULTY_DECAY_STEP_SEC,
+};
 use crate::crypto::sha3_256;
 
 /// Pure-Rust deterministic memory-hard CPU Proof-of-Work (`TaktRxPoW`).
@@ -92,4 +95,95 @@ pub fn next_difficulty(prev_difficulty: u64, recent_timestamps: &[u64]) -> u64 {
     let max_d = (prev as u128).saturating_mul(2).max(8);
     next = next.clamp(min_d, max_d);
     next.min(u64::MAX as u128) as u64
+}
+
+/// Time-decay difficulty safeguard (consensus v1.5, active for blocks with
+/// `block_timestamp >= DIFFICULTY_DECAY_ACTIVATION_TS`): if a block takes longer than
+/// `DIFFICULTY_DECAY_GRACE_SEC` (e.g. a high-hashrate miner leaves and the chain stalls),
+/// difficulty is halved every `DIFFICULTY_DECAY_STEP_SEC` past the grace window, down to
+/// `DIFFICULTY_DECAY_FLOOR`, so the chain can never deadlock on an unreachable difficulty.
+/// Integer-only arithmetic -> deterministic and bit-identical on every node.
+/// Never raises the difficulty: a base below the floor is returned unchanged.
+pub fn effective_difficulty(
+    base_difficulty: u64,
+    prev_timestamp: u64,
+    block_timestamp: u64,
+) -> u64 {
+    let base = base_difficulty.max(4);
+    if block_timestamp < DIFFICULTY_DECAY_ACTIVATION_TS || prev_timestamp == 0 {
+        return base;
+    }
+    let elapsed = block_timestamp.saturating_sub(prev_timestamp);
+    if elapsed <= DIFFICULTY_DECAY_GRACE_SEC {
+        return base;
+    }
+    let halvings = (((elapsed - DIFFICULTY_DECAY_GRACE_SEC) / DIFFICULTY_DECAY_STEP_SEC) as u32)
+        .min(DIFFICULTY_DECAY_MAX_HALVINGS);
+    let decayed = (base >> halvings).max(DIFFICULTY_DECAY_FLOOR);
+    decayed.min(base)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Aktif pencerenin basi (aktivasyon aninin hemen ardindaki blok).
+    const T0: u64 = DIFFICULTY_DECAY_ACTIVATION_TS;
+
+    #[test]
+    fn test_decay_inactive_before_activation_ts() {
+        // Uzun bosluk olsa bile aktivasyon oncesi v1.4 kurali gecerli: zorluk degismez.
+        let ts = DIFFICULTY_DECAY_ACTIVATION_TS - 1;
+        assert_eq!(effective_difficulty(13_428_736, 0, ts), 13_428_736);
+        assert_eq!(
+            effective_difficulty(13_428_736, ts - 3_600, ts),
+            13_428_736
+        );
+        assert_eq!(effective_difficulty(16, ts - 3_600, ts), 16);
+    }
+
+    #[test]
+    fn test_decay_holds_within_grace_window() {
+        assert_eq!(effective_difficulty(1_000_000, T0, T0), 1_000_000);
+        assert_eq!(
+            effective_difficulty(1_000_000, T0, T0 + DIFFICULTY_DECAY_GRACE_SEC),
+            1_000_000
+        );
+    }
+
+    #[test]
+    fn test_decay_halves_every_step_past_grace() {
+        let base = 1_000_000u64;
+        for steps in 1..=6u64 {
+            let ts = T0 + DIFFICULTY_DECAY_GRACE_SEC + steps * DIFFICULTY_DECAY_STEP_SEC;
+            assert_eq!(
+                effective_difficulty(base, T0, ts),
+                base >> steps,
+                "steps={steps}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_decay_reaches_floor_and_never_raises() {
+        // 13.4M -> bir saatlik boslukta tabana iner.
+        assert_eq!(effective_difficulty(13_428_736, T0, T0 + 3_600), 16);
+        // Tabanin altindaki zorluk yukseltilmez.
+        assert_eq!(effective_difficulty(4, T0, T0 + 3_600), 4);
+        assert_eq!(effective_difficulty(8, T0, T0 + 3_600), 8);
+        assert_eq!(effective_difficulty(15, T0, T0 + 3_600), 15);
+        // Tabanin hemen ustu tabana iner.
+        assert_eq!(effective_difficulty(17, T0, T0 + 3_600), 16);
+    }
+
+    #[test]
+    fn test_decay_is_monotonic_in_elapsed() {
+        let mut prev = u64::MAX;
+        for extra in [0u64, 29, 30, 31, 60, 120, 300, 600, 7_200, 86_400] {
+            let d = effective_difficulty(3_357_184, T0, T0 + 61 + extra);
+            assert!(d <= prev, "decay increased difficulty: {d} > {prev}");
+            assert!(d >= 16);
+            prev = d;
+        }
+    }
 }
