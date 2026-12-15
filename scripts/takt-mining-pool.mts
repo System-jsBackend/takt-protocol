@@ -468,6 +468,10 @@ async function runPoolServer() {
             }
           } catch (e) {
             console.error("[pool] block submit rejected (stale):", (e as Error).message);
+            // Reddedilen denemede de pace uygula ve sablonu tazele: aksi halde her paylasim
+            // yeniden blok gonderir, dugum yanit veremeyince sablon bayat kalir -> RPC firtinasi.
+            lastAcceptedBlockAt = nowMs;
+            await refreshTemplate();
           }
         }
 
