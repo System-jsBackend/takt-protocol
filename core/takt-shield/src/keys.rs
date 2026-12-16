@@ -198,6 +198,14 @@ impl FullViewingKey {
         }
         Ok(total)
     }
+
+    /// Decrypts and authenticates an [`crate::confidential::EncryptedNotePayload`] using this viewing key.
+    pub fn decrypt_note(
+        &self,
+        encrypted: &crate::confidential::EncryptedNotePayload,
+    ) -> Result<Note, ShieldError> {
+        self.incoming_viewing_key().decrypt_note(encrypted)
+    }
 }
 
 /// Incoming viewing key capable of detecting/opening incoming notes and verifying balances,
@@ -241,5 +249,13 @@ impl IncomingViewingKey {
             }
         }
         Ok(total)
+    }
+
+    /// Decrypts and authenticates an [`crate::confidential::EncryptedNotePayload`] using this viewing key.
+    pub fn decrypt_note(
+        &self,
+        encrypted: &crate::confidential::EncryptedNotePayload,
+    ) -> Result<Note, ShieldError> {
+        crate::confidential::ConfidentialCommitmentBackend::decrypt_note(self, encrypted)
     }
 }

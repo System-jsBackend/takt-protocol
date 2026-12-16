@@ -1,3 +1,7 @@
+use crate::confidential::{
+    compute_confidential_transfer_sighash, ConfidentialTransferTx, EncryptedNotePayload,
+    ValueCommitment,
+};
 use crate::error::ShieldError;
 use crate::keys::{Nullifier, SpendingKey};
 use crate::note::{Note, NoteCommitment};
@@ -357,6 +361,117 @@ impl ShieldedPool {
             let pos = self.tree.append(cm)?;
             self.valid_anchors.insert(self.tree.root());
             appended.push((pos, cm));
+        }
+
+        if !self.supply.is_conserved() {
+            return Err(ShieldError::SupplyConservationViolated);
+        }
+
+        Ok(appended)
+    }
+
+    /// Executes a confidential shielded-to-shielded transfer using `EncryptedNotePayload`s
+    /// and blinded SHA3-256 `ValueCommitment`s (`ConfidentialCommitmentBackend` flow).
+    ///
+    /// - Hides output `owner_pk_hash`, `rcm`, and `memo` inside `EncryptedNotePayload` ciphertext
+    ///   (decryptable only by the recipient's `IncomingViewingKey`).
+    /// - Enforces Merkle membership, double-spend nullifier rejection, ML-DSA-65 spend
+    ///   authorization, `ValueCommitment` opening validity, and exact supply conservation
+    ///   (`transparent + shielded + burned == minted`).
+    /// - Explicitly non-ZK (`IS_ZERO_KNOWLEDGE = false`): no ZK range circuit yet.
+    pub fn transfer_confidential(
+        &mut self,
+        tx: &ConfidentialTransferTx,
+    ) -> Result<Vec<(u64, EncryptedNotePayload)>, ShieldError> {
+        if tx.inputs.is_empty() {
+            return Err(ShieldError::EmptyInputs);
+        }
+        if tx.outputs.is_empty() {
+            return Err(ShieldError::EmptyOutputs);
+        }
+        if !self.valid_anchors.contains(&tx.anchor) {
+            return Err(ShieldError::UnknownAnchor);
+        }
+
+        let mut output_commitments = Vec::with_capacity(tx.outputs.len());
+        let mut output_value_commitments = Vec::with_capacity(tx.outputs.len());
+        let mut outputs_pulse: u128 = 0;
+        for out in &tx.outputs {
+            if !out.encrypted_payload.value_commitment.verify(
+                out.value_opening.value_pulse,
+                &out.value_opening.vcm_blinding,
+            ) {
+                return Err(ShieldError::InvalidValueCommitment);
+            }
+            outputs_pulse = outputs_pulse
+                .checked_add(out.value_opening.value_pulse)
+                .ok_or(ShieldError::ArithmeticOverflow)?;
+            output_commitments.push(out.encrypted_payload.commitment);
+            output_value_commitments.push(out.encrypted_payload.value_commitment);
+        }
+
+        let mut tx_nullifiers = Vec::with_capacity(tx.inputs.len());
+        let mut seen_in_tx = HashSet::with_capacity(tx.inputs.len());
+        for inp in &tx.inputs {
+            if inp.anchor != tx.anchor {
+                return Err(ShieldError::UnknownAnchor);
+            }
+            if !seen_in_tx.insert(inp.nullifier) {
+                return Err(ShieldError::DuplicateNullifierInTx(inp.nullifier.to_hex()));
+            }
+            if self.nullifiers.contains(&inp.nullifier) {
+                return Err(ShieldError::DoubleSpend(inp.nullifier.to_hex()));
+            }
+            tx_nullifiers.push(inp.nullifier);
+        }
+
+        let sighash = compute_confidential_transfer_sighash(
+            self.chain_id,
+            &tx.anchor,
+            &tx_nullifiers,
+            &output_commitments,
+            &output_value_commitments,
+        );
+
+        let mut inputs_pulse: u128 = 0;
+        for inp in &tx.inputs {
+            let cm = inp.note.commitment()?;
+            if cm != inp.note_commitment || cm != inp.witness.leaf {
+                return Err(ShieldError::InvalidCommitment);
+            }
+            let expected_vcm = ValueCommitment::commit(inp.note.value_pulse, &inp.vcm_blinding);
+            if expected_vcm != inp.value_commitment {
+                return Err(ShieldError::InvalidValueCommitment);
+            }
+            if !inp.witness.verify(&inp.anchor) {
+                return Err(ShieldError::InvalidWitness);
+            }
+            if sha3_256(&inp.public_key) != inp.note.owner_pk_hash {
+                return Err(ShieldError::PublicKeyMismatch);
+            }
+            if !verify_signature(&sighash, &inp.spend_auth_sig, &inp.public_key) {
+                return Err(ShieldError::InvalidSpendSignature);
+            }
+            inputs_pulse = inputs_pulse
+                .checked_add(inp.note.value_pulse)
+                .ok_or(ShieldError::ArithmeticOverflow)?;
+        }
+
+        if inputs_pulse != outputs_pulse {
+            return Err(ShieldError::ValueMismatch {
+                inputs_pulse,
+                outputs_pulse,
+            });
+        }
+
+        for nf in tx_nullifiers {
+            self.nullifiers.insert(nf);
+        }
+        let mut appended = Vec::with_capacity(tx.outputs.len());
+        for out in &tx.outputs {
+            let pos = self.tree.append(out.encrypted_payload.commitment)?;
+            self.valid_anchors.insert(self.tree.root());
+            appended.push((pos, out.encrypted_payload.clone()));
         }
 
         if !self.supply.is_conserved() {

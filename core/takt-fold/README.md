@@ -28,18 +28,16 @@ Every proof and folded bundle in `takt-fold` binds all 11 fields in `TransitionP
 - **`DeterministicTransitionBackend`** is **not** a zero-knowledge or succinct proof system. Its `RecursiveProofBundle` uses a deterministic SHA3-256 `fold_chain_digest` over consecutive verified `StateTransitionOutput`s and re-verifies every step's SMT membership, ML-DSA-65 signatures, nonce/balance rules, supply conservation, and `next_state_root`. A hash chain is **never** claimed to be a recursive STARK.
 - **`Risc0AdapterConfig`** defaults to `production_mode: true`, `allow_dev_mode: false`, `production_enabled: false`. Any proof flagged with `dev_mode: true` (`RISC0_DEV_MODE`) is unconditionally rejected in production mode with `FoldError::DevModeRejectedInProduction`.
 
-## 3. Missing RISC Zero Toolchain / ELF Dependency
+## 3. RISC Zero Guest Crate & Host Toolchain Status (`BLOCKED` on Windows)
 
-Toolchain check on this host confirmed `cargo-risczero` and `rzup` are **not installed**:
+Toolchain check on this Windows (`x86_64-pc-windows-gnu`) host confirmed `cargo-risczero` and `rzup` are **not installed** (real ELF receipt generation is **BLOCKED** on this host):
 
-- Missing CLI / toolchain: `rzup`, `cargo-risczero` (`cargo risczero --version` -> `error: no such command: risczero`)
-- Missing guest target: `riscv32im-risc0-zkvm-elf`
-- Missing crate & guest artifact: `risc0-zkvm` guest ELF (`guest_elf_path: None`) and pinned `ImageID`
+- Missing CLI / toolchain: `rzup` (not installed), `cargo-risczero` (`cargo risczero --version` -> `error: no such command: risczero`)
+- Missing guest target: `riscv32im-risc0-zkvm-elf` (`rustup target list --installed` -> `x86_64-pc-windows-gnu` only)
+- Guest source ready: [`risc0-guest/`](./risc0-guest/Cargo.toml) (`takt-fold-risc0-guest`) reads `GuestBatchInput`, verifies prior SMT membership, ML-DSA-65 transfer authorization, balance/nonce rules, supply conservation, post SMT state root, and consecutive chaining, and commits `StateTransitionJournal` via `risc0_zkvm::guest::env::commit`.
+- Host integration: `risc0-zkvm` is intentionally **not** added as a broken default dependency in `core/takt-fold/Cargo.toml`; `Risc0AdapterConfig` holds `guest_elf_path: None` and `expected_image_id_hex: None` until built on Linux/WSL2.
 
-To enable real RISC Zero STARK proving/verification in a future phase:
-1. Install `rzup` and `cargo-risczero` (`rzup install`).
-2. Add the `takt-fold-guest` crate targeting `riscv32im-risc0-zkvm-elf`.
-3. Provision the compiled ELF path and expected `ImageID` in `Risc0AdapterConfig` with `production_mode: true` and `allow_dev_mode: false`.
+See [`METHODS_IMAGE_ID_SPEC.md`](./METHODS_IMAGE_ID_SPEC.md) for the exact Windows host report, `StateTransitionJournal` layout, and isolated Linux / WSL2 build & `RISC0_DEV_MODE=0` verification steps.
 
 ## 4. ML-DSA-65 zkVM Verification Cost Analysis & Post-Quantum Assumptions
 

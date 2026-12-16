@@ -74,6 +74,16 @@ impl LightVerifier {
         self.verify_account_proof_with_anchor(proof, &downgraded)
     }
 
+    /// Explicit single-thread verification helper (zero OS threads / zero rayon use) suitable
+    /// for WASM (`wasm32-unknown-unknown`) and constrained mobile targets.
+    pub fn verify_account_proof_single_thread(
+        &self,
+        proof: &AccountProof,
+        trusted_anchor: &ExperimentalStateRootV2,
+    ) -> Result<VerificationVerdict, LightClientError> {
+        self.verify_account_proof_with_anchor(proof, trusted_anchor)
+    }
+
     /// Verifies an [`AccountProof`] against an [`ExperimentalStateRootV2`] anchor.
     ///
     /// Rejects `TrustedRootSource::UntrustedRpc` unless `new_unsafe_allow_untrusted()`
@@ -213,5 +223,71 @@ impl StateProofVerifier for LightVerifier {
             experimental: true,
             warnings,
         })
+    }
+}
+
+/// Measures actual OS process Peak Working Set / Resident Set Size in bytes (`Some(bytes)` on
+/// Windows via `K32GetProcessMemoryInfo` / `GetCurrentProcess`, or Linux `/proc/self/status`).
+pub fn measure_process_peak_ram_bytes() -> Option<u64> {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        #[allow(non_snake_case)]
+        struct ProcessMemoryCounters {
+            cb: u32,
+            PageFaultCount: u32,
+            PeakWorkingSetSize: usize,
+            WorkingSetSize: usize,
+            QuotaPeakPagedPoolUsage: usize,
+            QuotaPagedPoolUsage: usize,
+            QuotaPeakNonPagedPoolUsage: usize,
+            QuotaNonPagedPoolUsage: usize,
+            PagefileUsage: usize,
+            PeakPagefileUsage: usize,
+        }
+        extern "system" {
+            fn GetCurrentProcess() -> *mut core::ffi::c_void;
+            fn K32GetProcessMemoryInfo(
+                process: *mut core::ffi::c_void,
+                ppsmemCounters: *mut ProcessMemoryCounters,
+                cb: u32,
+            ) -> i32;
+        }
+        let mut counters = ProcessMemoryCounters {
+            cb: core::mem::size_of::<ProcessMemoryCounters>() as u32,
+            PageFaultCount: 0,
+            PeakWorkingSetSize: 0,
+            WorkingSetSize: 0,
+            QuotaPeakPagedPoolUsage: 0,
+            QuotaPagedPoolUsage: 0,
+            QuotaPeakNonPagedPoolUsage: 0,
+            QuotaNonPagedPoolUsage: 0,
+            PagefileUsage: 0,
+            PeakPagefileUsage: 0,
+        };
+        // SAFETY: `counters.cb` matches `size_of::<ProcessMemoryCounters>()` and
+        // `GetCurrentProcess()` returns the calling process pseudo-handle.
+        let ok =
+            unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
+        if ok != 0 {
+            Some(counters.PeakWorkingSetSize as u64)
+        } else {
+            None
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmHWM:") {
+                let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+                return Some(kb * 1024);
+            }
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        None
     }
 }

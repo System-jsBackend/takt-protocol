@@ -9,12 +9,19 @@
 //! IMPORTANT: Non-consensus experimental prototype. Mainnet (`MAINNET_CHAIN_ID = 71400`) is
 //! explicitly rejected by `ShieldedPool::new`.
 
+pub mod confidential;
 pub mod error;
 pub mod keys;
 pub mod note;
 pub mod pool;
 pub mod tree;
 
+pub use confidential::{
+    build_confidential_spend_input, compute_confidential_transfer_sighash,
+    ConfidentialCommitmentBackend, ConfidentialOutput, ConfidentialSpendInput,
+    ConfidentialTransferTx, ConfidentialValueOpening, ConfidentialityProofEnvelope,
+    EncryptedNotePayload, ValueCommitment,
+};
 pub use error::ShieldError;
 pub use keys::{derive_nullifier, FullViewingKey, IncomingViewingKey, Nullifier, SpendingKey};
 pub use note::{Note, NoteCommitment, MAX_MEMO_LEN};
