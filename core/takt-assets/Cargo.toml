@@ -1,0 +1,19 @@
+[package]
+name = "takt-assets"
+version = "1.4.0"
+edition = "2021"
+license = "MIT"
+authors = ["Takt Protocol Contributors"]
+description = "TAKT-30 Native Asset Standard (Phase 7, experimental non-consensus sandbox/testnet crate)"
+
+[workspace]
+
+[dependencies]
+takt-core = { path = "../takt-core" }
+takt-state-tree = { path = "../takt-state-tree" }
+sparse-merkle-tree = { version = "=0.6.1", features = ["trie"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+hex = "=0.4.3"
+sha3 = "=0.10.9"
+thiserror = "=1.0.69"
