@@ -1,0 +1,19 @@
+[package]
+name = "takt-proof"
+version = "1.4.0"
+edition = "2021"
+license = "MIT"
+authors = ["Takt Protocol Contributors"]
+description = "Verifiable single-payment receipt and selective-disclosure payment proofs for Takt Protocol Core 2.0"
+
+[workspace]
+
+[dependencies]
+takt-core = { path = "../takt-core" }
+takt-state-tree = { path = "../takt-state-tree" }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+hex = "=0.4.3"
+sha3 = "=0.10.9"
+thiserror = "=1.0.69"
+qrcode = { version = "=0.14.1", default-features = false }
