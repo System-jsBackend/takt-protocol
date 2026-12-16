@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "takt-shield"
+version = "1.4.0"
+edition = "2021"
+license = "MIT"
+description = "TAKT Core 2.0 Phase 3 isolated testnet-only shielded transfer prototype (non-consensus)"
+authors = ["Takt Protocol Contributors"]
+
+[dependencies]
+takt-core = { path = "../takt-core" }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+hex = "=0.4.3"
+sha3 = "=0.10.9"
+thiserror = "=1.0.69"
+rand = "=0.8.5"
