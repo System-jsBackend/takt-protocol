@@ -300,8 +300,12 @@ impl IncrementalCommitmentTree {
             .ok_or(ShieldError::CheckpointNotFound(height))?;
         let cp = self.checkpoints[cp_idx];
 
-        let target_leaves: Vec<NoteCommitment> =
-            self.leaves.iter().take(cp.leaf_count as usize).copied().collect();
+        let target_leaves: Vec<NoteCommitment> = self
+            .leaves
+            .iter()
+            .take(cp.leaf_count as usize)
+            .copied()
+            .collect();
         let kept_checkpoints = self.checkpoints[..=cp_idx].to_vec();
 
         self.leaves.clear();

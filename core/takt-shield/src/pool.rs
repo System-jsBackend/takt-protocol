@@ -394,12 +394,8 @@ impl ShieldedPool {
             return Err(ShieldError::PublicKeyMismatch);
         }
 
-        let sighash = compute_unshield_sighash(
-            self.chain_id,
-            &input.anchor,
-            &input.nullifier,
-            amount_pulse,
-        );
+        let sighash =
+            compute_unshield_sighash(self.chain_id, &input.anchor, &input.nullifier, amount_pulse);
         if !verify_signature(&sighash, &input.spend_auth_sig, &input.public_key) {
             return Err(ShieldError::InvalidSpendSignature);
         }

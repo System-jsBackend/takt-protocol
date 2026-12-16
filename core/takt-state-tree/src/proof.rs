@@ -68,6 +68,7 @@ pub fn verify_account_proof_against_smt_root(
 /// Verifies both the SMT membership/non-membership proof against `claimed_smt_root` AND
 /// checks that `(claimed_smt_root, total_minted_pulse, total_burned_pulse)` matches the
 /// caller's independently trusted `trusted_state_root_v2`.
+#[allow(clippy::too_many_arguments)]
 pub fn verify_account_proof_against_state_root_v2(
     address: &str,
     balance_pulse: u128,

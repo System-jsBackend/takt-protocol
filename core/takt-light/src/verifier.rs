@@ -3,9 +3,7 @@ use takt_core::core2::{
     ExperimentalStateRootV2, HeaderTrustAnchor, StateProofVerifier, VerificationVerdict,
     CORE2_EXPERIMENTAL_NOTICE,
 };
-use takt_state_tree::{
-    decode_hex_32, verify_account_proof_against_state_root_v2, AccountProof,
-};
+use takt_state_tree::{decode_hex_32, verify_account_proof_against_state_root_v2, AccountProof};
 
 /// Independent local verifier for Core 2.0 experimental SMT account proofs
 /// (both membership and non-membership).

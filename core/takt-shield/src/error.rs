@@ -3,7 +3,9 @@ use thiserror::Error;
 /// Errors returned by `takt-shield` operations.
 #[derive(Debug, Error)]
 pub enum ShieldError {
-    #[error("shielded pool is strictly isolated to testnet/sandbox; mainnet chain_id {0} is forbidden")]
+    #[error(
+        "shielded pool is strictly isolated to testnet/sandbox; mainnet chain_id {0} is forbidden"
+    )]
     MainnetForbidden(u64),
 
     #[error("cryptographic error: {0}")]
@@ -48,7 +50,9 @@ pub enum ShieldError {
     #[error("integer arithmetic overflow or underflow")]
     ArithmeticOverflow,
 
-    #[error("insufficient transparent supply: available {available} pulse, requested {requested} pulse")]
+    #[error(
+        "insufficient transparent supply: available {available} pulse, requested {requested} pulse"
+    )]
     InsufficientTransparentSupply { available: u128, requested: u128 },
 
     #[error("insufficient shielded pool supply: available {available} pulse, requested {requested} pulse")]
@@ -66,7 +70,9 @@ pub enum ShieldError {
     #[error("reorg checkpoint not found for height {0}")]
     CheckpointNotFound(u64),
 
-    #[error("checkpoint height {requested} must be strictly greater than latest checkpoint {latest}")]
+    #[error(
+        "checkpoint height {requested} must be strictly greater than latest checkpoint {latest}"
+    )]
     CheckpointHeightNotMonotonic { latest: u64, requested: u64 },
 
     #[error("supply conservation invariant violated (transparent + shielded + burned != minted)")]

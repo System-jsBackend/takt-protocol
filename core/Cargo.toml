@@ -2,6 +2,9 @@
 members = [
     "takt-core",
     "takt-state-tree",
+    "takt-light",
+    "takt-shield",
+    "takt-proof",
     "takt-node",
 ]
 resolver = "2"

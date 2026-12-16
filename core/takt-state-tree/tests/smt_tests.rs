@@ -380,7 +380,7 @@ fn step_state_and_tree(state: &mut ChainState, tree: &mut TaktStateTree, block: 
     state.apply_block_at(block, ts).unwrap();
     let ad: Vec<_> = accts
         .iter()
-        .zip(prev_accts.into_iter())
+        .zip(prev_accts)
         .map(|(a, prev)| AccountDelta {
             address: a,
             previous: prev,
@@ -389,7 +389,7 @@ fn step_state_and_tree(state: &mut ChainState, tree: &mut TaktStateTree, block: 
         .collect();
     let cd: Vec<_> = chans
         .iter()
-        .zip(prev_chans.into_iter())
+        .zip(prev_chans)
         .map(|(c, prev)| ChannelDelta {
             channel_id: c,
             previous: prev,

@@ -5,8 +5,6 @@ edition = "2021"
 license = "MIT"
 description = "Experimental light client, header-chain PoW/fork-choice verifier, compact block verifier, and V2 Merkle proof verifier for Takt Protocol Core 2.0"
 
-[workspace]
-
 [dependencies]
 takt-core = { path = "../takt-core" }
 takt-state-tree = { path = "../takt-state-tree" }

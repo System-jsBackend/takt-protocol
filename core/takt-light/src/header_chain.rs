@@ -1,9 +1,7 @@
 use crate::error::LightClientError;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use takt_core::constants::{
-    LWMA_WINDOW, MAX_FUTURE_BLOCK_DRIFT_SEC, MEDIAN_TIME_PAST_WINDOW,
-};
+use takt_core::constants::{LWMA_WINDOW, MAX_FUTURE_BLOCK_DRIFT_SEC, MEDIAN_TIME_PAST_WINDOW};
 use takt_core::core2::{ExperimentalStateRootV2, HeaderTrustAnchor, TrustedRootSource};
 use takt_core::crypto::address_to_hash32;
 use takt_core::pow::{effective_difficulty, hash_meets_difficulty, next_difficulty};
@@ -239,8 +237,7 @@ impl HeaderChain {
 
         // Difficulty rule: effective_difficulty(parent.next_difficulty, prev_ts, header.timestamp)
         let prev_ts = parent.recent_timestamps.last().copied().unwrap_or(0);
-        let expected_diff =
-            effective_difficulty(parent.next_difficulty, prev_ts, header.timestamp);
+        let expected_diff = effective_difficulty(parent.next_difficulty, prev_ts, header.timestamp);
         if header.difficulty != expected_diff {
             return Err(LightClientError::InvalidDifficulty {
                 expected: expected_diff,

@@ -1,5 +1,3 @@
-[workspace]
-
 [package]
 name = "takt-shield"
 version = "1.4.0"

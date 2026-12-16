@@ -9,7 +9,10 @@ const SANDBOX_CHAIN_ID: u64 = 999_001;
 #[test]
 fn test_mainnet_chain_id_rejected() {
     let err = ShieldedPool::new(MAINNET_CHAIN_ID).unwrap_err();
-    assert!(matches!(err, ShieldError::MainnetForbidden(MAINNET_CHAIN_ID)));
+    assert!(matches!(
+        err,
+        ShieldError::MainnetForbidden(MAINNET_CHAIN_ID)
+    ));
 
     let err2 = ShieldedPool::with_transparent_supply(MAINNET_CHAIN_ID, 1_000).unwrap_err();
     assert!(matches!(
@@ -60,8 +63,20 @@ fn test_viewing_key_vs_spending_key_separation() {
     let ivk = alice.incoming_viewing_key();
     assert_eq!(fvk.incoming_viewing_key(), ivk);
 
-    let n1 = Note::new(alice.owner_pk_hash(), 3 * PULSE_PER_TAKT, [10u8; 32], vec![]).unwrap();
-    let n2 = Note::new(alice.owner_pk_hash(), 2 * PULSE_PER_TAKT, [11u8; 32], vec![]).unwrap();
+    let n1 = Note::new(
+        alice.owner_pk_hash(),
+        3 * PULSE_PER_TAKT,
+        [10u8; 32],
+        vec![],
+    )
+    .unwrap();
+    let n2 = Note::new(
+        alice.owner_pk_hash(),
+        2 * PULSE_PER_TAKT,
+        [11u8; 32],
+        vec![],
+    )
+    .unwrap();
     let n_bob = Note::new(bob.owner_pk_hash(), 9 * PULSE_PER_TAKT, [12u8; 32], vec![]).unwrap();
 
     let cm1 = n1.commitment().unwrap();
@@ -89,8 +104,8 @@ fn test_viewing_key_vs_spending_key_separation() {
 #[test]
 fn test_shield_transfer_unshield_supply_conservation() {
     let initial_transparent = 100 * PULSE_PER_TAKT;
-    let mut pool = ShieldedPool::with_transparent_supply(TESTNET_CHAIN_ID, initial_transparent)
-        .expect("pool");
+    let mut pool =
+        ShieldedPool::with_transparent_supply(TESTNET_CHAIN_ID, initial_transparent).expect("pool");
     assert!(pool.supply().is_conserved());
 
     let alice = SpendingKey::from_seed([10u8; 32]).expect("alice");
@@ -116,9 +131,17 @@ fn test_shield_transfer_unshield_supply_conservation() {
     let nf_a = alice.derive_nullifier(&cm_a, pos_a);
 
     let out_bob = Note::new(bob.owner_pk_hash(), 25 * PULSE_PER_TAKT, [22u8; 32], vec![]).unwrap();
-    let out_change =
-        Note::new(alice.owner_pk_hash(), 15 * PULSE_PER_TAKT, [23u8; 32], vec![]).unwrap();
-    let out_cms = [out_bob.commitment().unwrap(), out_change.commitment().unwrap()];
+    let out_change = Note::new(
+        alice.owner_pk_hash(),
+        15 * PULSE_PER_TAKT,
+        [23u8; 32],
+        vec![],
+    )
+    .unwrap();
+    let out_cms = [
+        out_bob.commitment().unwrap(),
+        out_change.commitment().unwrap(),
+    ];
 
     let spend_a = build_transfer_input(
         &alice,
@@ -160,12 +183,18 @@ fn test_shield_transfer_unshield_supply_conservation() {
 
 #[test]
 fn test_reject_double_spend_and_duplicate_nullifier() {
-    let mut pool = ShieldedPool::with_transparent_supply(TESTNET_CHAIN_ID, 50 * PULSE_PER_TAKT)
-        .expect("pool");
+    let mut pool =
+        ShieldedPool::with_transparent_supply(TESTNET_CHAIN_ID, 50 * PULSE_PER_TAKT).expect("pool");
     let alice = SpendingKey::from_seed([20u8; 32]).expect("alice");
     let bob = SpendingKey::from_seed([21u8; 32]).expect("bob");
 
-    let note = Note::new(alice.owner_pk_hash(), 10 * PULSE_PER_TAKT, [31u8; 32], vec![]).unwrap();
+    let note = Note::new(
+        alice.owner_pk_hash(),
+        10 * PULSE_PER_TAKT,
+        [31u8; 32],
+        vec![],
+    )
+    .unwrap();
     let (pos, cm) = pool.shield(10 * PULSE_PER_TAKT, note.clone()).unwrap();
     let anchor = pool.current_root();
     let witness = pool.witness(pos).unwrap();
@@ -206,18 +235,26 @@ fn test_reject_double_spend_and_duplicate_nullifier() {
         .unwrap();
 
     // ...and replaying the same spend (double-spend) is rejected.
-    let err_ds = pool.transfer_shielded(vec![valid_in], vec![out]).unwrap_err();
+    let err_ds = pool
+        .transfer_shielded(vec![valid_in], vec![out])
+        .unwrap_err();
     assert!(matches!(err_ds, ShieldError::DoubleSpend(_)));
 }
 
 #[test]
 fn test_reject_invalid_mldsa_spend_signature_and_wrong_pubkey() {
-    let mut pool = ShieldedPool::with_transparent_supply(TESTNET_CHAIN_ID, 50 * PULSE_PER_TAKT)
-        .expect("pool");
+    let mut pool =
+        ShieldedPool::with_transparent_supply(TESTNET_CHAIN_ID, 50 * PULSE_PER_TAKT).expect("pool");
     let alice = SpendingKey::from_seed([30u8; 32]).expect("alice");
     let attacker = SpendingKey::from_seed([31u8; 32]).expect("attacker");
 
-    let note = Note::new(alice.owner_pk_hash(), 10 * PULSE_PER_TAKT, [41u8; 32], vec![]).unwrap();
+    let note = Note::new(
+        alice.owner_pk_hash(),
+        10 * PULSE_PER_TAKT,
+        [41u8; 32],
+        vec![],
+    )
+    .unwrap();
     let (pos, cm) = pool.shield(10 * PULSE_PER_TAKT, note.clone()).unwrap();
     let anchor = pool.current_root();
     let witness = pool.witness(pos).unwrap();
@@ -288,14 +325,19 @@ fn test_reject_invalid_mldsa_spend_signature_and_wrong_pubkey() {
 
 #[test]
 fn test_reject_unbalanced_transfer_and_unauthorized_minting() {
-    let mut pool = ShieldedPool::with_transparent_supply(TESTNET_CHAIN_ID, 20 * PULSE_PER_TAKT)
-        .expect("pool");
+    let mut pool =
+        ShieldedPool::with_transparent_supply(TESTNET_CHAIN_ID, 20 * PULSE_PER_TAKT).expect("pool");
     let alice = SpendingKey::from_seed([40u8; 32]).expect("alice");
     let bob = SpendingKey::from_seed([41u8; 32]).expect("bob");
 
     // Cannot shield more than transparent supply (unauthorized minting).
-    let over_note =
-        Note::new(alice.owner_pk_hash(), 25 * PULSE_PER_TAKT, [50u8; 32], vec![]).unwrap();
+    let over_note = Note::new(
+        alice.owner_pk_hash(),
+        25 * PULSE_PER_TAKT,
+        [50u8; 32],
+        vec![],
+    )
+    .unwrap();
     let err_mint = pool.shield(25 * PULSE_PER_TAKT, over_note).unwrap_err();
     assert!(matches!(
         err_mint,
@@ -303,7 +345,13 @@ fn test_reject_unbalanced_transfer_and_unauthorized_minting() {
     ));
 
     // Shield 10 TAKT validly.
-    let note = Note::new(alice.owner_pk_hash(), 10 * PULSE_PER_TAKT, [51u8; 32], vec![]).unwrap();
+    let note = Note::new(
+        alice.owner_pk_hash(),
+        10 * PULSE_PER_TAKT,
+        [51u8; 32],
+        vec![],
+    )
+    .unwrap();
     let (pos, cm) = pool.shield(10 * PULSE_PER_TAKT, note.clone()).unwrap();
     let anchor = pool.current_root();
     let witness = pool.witness(pos).unwrap();
@@ -361,7 +409,11 @@ fn test_incremental_merkle_tree_witness_updates_and_reorg_rollback() {
 
         let root = tree.root();
         for (idx, w) in witnesses.iter().enumerate() {
-            assert!(w.verify(&root), "incremental witness {idx} failed at len {}", i + 1);
+            assert!(
+                w.verify(&root),
+                "incremental witness {idx} failed at len {}",
+                i + 1
+            );
             let fresh = tree.witness(idx as u64).unwrap();
             assert_eq!(w.auth_path, fresh.auth_path);
         }
@@ -373,7 +425,13 @@ fn test_incremental_merkle_tree_witness_updates_and_reorg_rollback() {
     let alice = SpendingKey::from_seed([60u8; 32]).expect("alice");
     let bob = SpendingKey::from_seed([61u8; 32]).expect("bob");
 
-    let n1 = Note::new(alice.owner_pk_hash(), 10 * PULSE_PER_TAKT, [61u8; 32], vec![]).unwrap();
+    let n1 = Note::new(
+        alice.owner_pk_hash(),
+        10 * PULSE_PER_TAKT,
+        [61u8; 32],
+        vec![],
+    )
+    .unwrap();
     let (pos1, cm1) = pool.shield(10 * PULSE_PER_TAKT, n1.clone()).unwrap();
     let cp_root = pool.current_root();
     let cp_supply = pool.supply();
@@ -397,7 +455,8 @@ fn test_incremental_merkle_tree_witness_updates_and_reorg_rollback() {
         &[out_fork.commitment().unwrap()],
     )
     .unwrap();
-    pool.transfer_shielded(vec![spend_fork], vec![out_fork]).unwrap();
+    pool.transfer_shielded(vec![spend_fork], vec![out_fork])
+        .unwrap();
     assert!(pool.nullifiers().contains(&nf1));
 
     // Chain reorgs back to height 100.

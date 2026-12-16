@@ -172,7 +172,11 @@ impl FullViewingKey {
     }
 
     /// Verifies that `note` belongs to this viewing key and opens `expected_cm`.
-    pub fn open_note(&self, note: &Note, expected_cm: &NoteCommitment) -> Result<bool, ShieldError> {
+    pub fn open_note(
+        &self,
+        note: &Note,
+        expected_cm: &NoteCommitment,
+    ) -> Result<bool, ShieldError> {
         if !self.can_detect(note) {
             return Ok(false);
         }
@@ -212,7 +216,11 @@ impl IncomingViewingKey {
     }
 
     /// Verifies that `note` belongs to this viewing key and opens `expected_cm`.
-    pub fn open_note(&self, note: &Note, expected_cm: &NoteCommitment) -> Result<bool, ShieldError> {
+    pub fn open_note(
+        &self,
+        note: &Note,
+        expected_cm: &NoteCommitment,
+    ) -> Result<bool, ShieldError> {
         if !self.can_detect(note) {
             return Ok(false);
         }

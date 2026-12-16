@@ -6,8 +6,6 @@ license = "MIT"
 authors = ["Takt Protocol Contributors"]
 description = "Verifiable single-payment receipt and selective-disclosure payment proofs for Takt Protocol Core 2.0"
 
-[workspace]
-
 [dependencies]
 takt-core = { path = "../takt-core" }
 takt-state-tree = { path = "../takt-state-tree" }

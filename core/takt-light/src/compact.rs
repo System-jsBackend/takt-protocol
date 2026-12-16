@@ -135,12 +135,7 @@ impl CompactBlock {
                     self.tx_ids.len()
                 )));
             }
-            for (idx, (id, ctx)) in self
-                .tx_ids
-                .iter()
-                .zip(self.compact_txs.iter())
-                .enumerate()
-            {
+            for (idx, (id, ctx)) in self.tx_ids.iter().zip(self.compact_txs.iter()).enumerate() {
                 if &ctx.tx_id != id {
                     return Err(LightClientError::InvalidCompactBlock(format!(
                         "compact_txs[{idx}].tx_id mismatch"

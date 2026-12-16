@@ -182,7 +182,12 @@ fn test_header_verification_linkage_pow_difficulty_and_timestamps() {
     let mut ts = t0 + 20;
     for h in 1..=5u64 {
         let next_diff = chain.best_tip().next_difficulty;
-        let prev_ts = chain.best_tip().recent_timestamps.last().copied().unwrap_or(0);
+        let prev_ts = chain
+            .best_tip()
+            .recent_timestamps
+            .last()
+            .copied()
+            .unwrap_or(0);
         let exp_diff = effective_difficulty(next_diff, prev_ts, ts);
         let hdr = make_header(h, prev.block_hash_hex(), ts, exp_diff, miner.clone());
         let outcome = chain
@@ -329,10 +334,7 @@ fn test_cumulative_work_heaviest_chain_wins_over_height_and_reorgs() {
     assert!(resolved.experimental);
     assert!(matches!(
         resolved.source,
-        TrustedRootSource::VerifiedHeaderChain {
-            tip_height: 11,
-            ..
-        }
+        TrustedRootSource::VerifiedHeaderChain { tip_height: 11, .. }
     ));
 }
 
@@ -480,7 +482,8 @@ fn test_light_client_measurements() {
     // - HeaderNode struct size + TaktRxPoW scratchpad (32,768 * 8 = 262,144 bytes)
     let header_node_bytes = size_of::<HeaderNode>();
     let pow_scratchpad_bytes = 32_768 * size_of::<u64>();
-    let estimated_verifier_ram_bytes = header_node_bytes * 2 + pow_scratchpad_bytes + json_proof_bytes;
+    let estimated_verifier_ram_bytes =
+        header_node_bytes * 2 + pow_scratchpad_bytes + json_proof_bytes;
 
     println!("=== takt-light Phase 2 Measurements ===");
     println!("raw_merkle_proof_bytes: {raw_proof_bytes}");

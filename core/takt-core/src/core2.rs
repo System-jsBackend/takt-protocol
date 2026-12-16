@@ -35,10 +35,7 @@ impl NetworkContext {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TrustedRootSource {
     /// Root anchored to a hardcoded or operator-configured checkpoint.
-    Checkpoint {
-        height: u64,
-        block_hash_hex: String,
-    },
+    Checkpoint { height: u64, block_hash_hex: String },
     /// Root derived from a locally verified header chain (PoW + cumulative work).
     VerifiedHeaderChain {
         tip_height: u64,
