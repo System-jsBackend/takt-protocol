@@ -320,7 +320,7 @@ async function runRelayerDaemon() {
           });
           const submitted = await l1.rpc<{ txHash: string }>("takt_submitTx", { tx: signed.signedTx });
           if (feeSendPulse > 0n) {
-            nonce += 1;
+            nonce += 1n;
             const feeSigned = browserWallet.signTransfer({
               seedHex: depWallet.seedHex,
               chainId: MAINNET_CHAIN_ID,
