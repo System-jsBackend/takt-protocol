@@ -199,7 +199,11 @@ async fn test_state_tree_v2_rpc_persistence_and_reorg() {
     alt_state.apply_block_at(&alt_b2, base_ts + 40).unwrap();
 
     let accepted = node
-        .accept_blocks(vec![genesis_block_before.clone(), alt_b1.clone(), alt_b2.clone()])
+        .accept_blocks(vec![
+            genesis_block_before.clone(),
+            alt_b1.clone(),
+            alt_b2.clone(),
+        ])
         .await;
     assert_eq!(accepted, 2, "heavier fork should reorg");
 
@@ -208,7 +212,10 @@ async fn test_state_tree_v2_rpc_persistence_and_reorg() {
         assert_eq!(ch.state.height, 2);
         let expected_tree = TaktStateTree::from_chain_state(&ch.state).unwrap();
         assert_eq!(ch.state_tree_v2.smt_root(), expected_tree.smt_root());
-        assert_eq!(ch.state_tree_v2.state_root_v2(), expected_tree.state_root_v2());
+        assert_eq!(
+            ch.state_tree_v2.state_root_v2(),
+            expected_tree.state_root_v2()
+        );
         assert_eq!(ch.get_block(0).unwrap().hash, genesis_block_before.hash);
     }
 

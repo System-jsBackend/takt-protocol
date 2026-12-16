@@ -129,7 +129,12 @@ async fn test_two_hop_tx_and_block_gossip() {
     }
     assert!(synced, "block did not propagate two hops");
     assert_eq!(
-        node3.chain.lock().await.state.get_balance(&recipient.address),
+        node3
+            .chain
+            .lock()
+            .await
+            .state
+            .get_balance(&recipient.address),
         1_000_000_000_000
     );
 

@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use takt_core::{
     compute_block_reward_pulse, encode_transfer_binary, generate_keypair_from_seed,
-    generate_keypair_random, hash_meets_difficulty, sign_message, BASE_TX_FEE_PULSE, Block,
-    ChainState, SignedTransaction, TaktKeypair, TxPayload, MAX_BLOCK_TXS, MAX_MEMPOOL_TXS,
+    generate_keypair_random, hash_meets_difficulty, sign_message, Block, ChainState,
+    SignedTransaction, TaktKeypair, TxPayload, BASE_TX_FEE_PULSE, MAX_BLOCK_TXS, MAX_MEMPOOL_TXS,
     MAX_TX_BYTES,
 };
 use takt_state_tree::{
@@ -44,7 +44,9 @@ impl PersistentChain {
         genesis_miner_address: Option<&str>,
     ) -> Result<Self, String> {
         let db = sled::open(data_dir).map_err(|e| format!("sled open error: {e}"))?;
-        let (state, state_tree_v2) = if let Some(bytes) = db.get("meta:state").map_err(|e| e.to_string())? {
+        let (state, state_tree_v2) = if let Some(bytes) =
+            db.get("meta:state").map_err(|e| e.to_string())?
+        {
             let state = serde_json::from_slice::<ChainState>(&bytes).map_err(|e| e.to_string())?;
             let stored_cp = db
                 .get("meta:state_tree_v2")
@@ -69,7 +71,8 @@ impl PersistentChain {
 
             if stored_cp.is_none() {
                 let cp_bytes = serde_json::to_vec(&tree.checkpoint()).map_err(|e| e.to_string())?;
-                db.insert("meta:state_tree_v2", cp_bytes).map_err(|e| e.to_string())?;
+                db.insert("meta:state_tree_v2", cp_bytes)
+                    .map_err(|e| e.to_string())?;
                 let undo_bytes =
                     serde_json::to_vec(&tree.export_undo_entries()).map_err(|e| e.to_string())?;
                 db.insert("meta:state_tree_v2_undo", undo_bytes)
@@ -84,11 +87,14 @@ impl PersistentChain {
                 let genesis = ChainState::genesis_block(chain_id, miner_addr, GENESIS_TIMESTAMP);
                 apply_block_with_tree_helper(&mut st, &mut tree, &genesis, GENESIS_TIMESTAMP)?;
                 let blk_bytes = serde_json::to_vec(&genesis).map_err(|e| e.to_string())?;
-                db.insert(block_key(0), blk_bytes).map_err(|e| e.to_string())?;
+                db.insert(block_key(0), blk_bytes)
+                    .map_err(|e| e.to_string())?;
                 let st_bytes = serde_json::to_vec(&st).map_err(|e| e.to_string())?;
-                db.insert("meta:state", st_bytes).map_err(|e| e.to_string())?;
+                db.insert("meta:state", st_bytes)
+                    .map_err(|e| e.to_string())?;
                 let cp_bytes = serde_json::to_vec(&tree.checkpoint()).map_err(|e| e.to_string())?;
-                db.insert("meta:state_tree_v2", cp_bytes).map_err(|e| e.to_string())?;
+                db.insert("meta:state_tree_v2", cp_bytes)
+                    .map_err(|e| e.to_string())?;
                 let undo_bytes =
                     serde_json::to_vec(&tree.export_undo_entries()).map_err(|e| e.to_string())?;
                 db.insert("meta:state_tree_v2_undo", undo_bytes)
@@ -135,7 +141,9 @@ impl PersistentChain {
             .insert(block_key(block.header.height), blk_bytes)
             .map_err(|e| e.to_string())?;
         let st_bytes = serde_json::to_vec(&self.state).map_err(|e| e.to_string())?;
-        self.db.insert("meta:state", st_bytes).map_err(|e| e.to_string())?;
+        self.db
+            .insert("meta:state", st_bytes)
+            .map_err(|e| e.to_string())?;
         self.persist_tree_v2_metadata()?;
         self.db.flush().map_err(|e| e.to_string())?;
         Ok(())
@@ -267,7 +275,37 @@ fn apply_block_with_tree_helper(
     .map_err(|e| e.to_string())
 }
 
+/// Configuration for constructing a [`NodeShared`] instance.
+#[derive(Debug, Clone)]
+pub struct NodeConfig {
+    pub data_dir: String,
+    pub chain_id: u64,
+    pub miner_seed_hex: Option<String>,
+    pub miner_address_override: Option<String>,
+    pub init_genesis: bool,
+    pub is_mining: bool,
+    /// Testnet-only gate for experimental Core 2.0 RPCs (`takt_getSnapshot*`,
+    /// `takt_verifySnapshot`, `takt_getPruningStatus`, `takt_getRecoveryStatus`, `takt30_*`).
+    /// Defaults to `false` and is ALWAYS forced to `false` on `MAINNET_CHAIN_ID` (71400).
+    pub experimental_core2_rpc: bool,
+}
+
+impl Default for NodeConfig {
+    fn default() -> Self {
+        Self {
+            data_dir: "./takt-data".to_string(),
+            chain_id: takt_core::TESTNET_CHAIN_ID,
+            miner_seed_hex: None,
+            miner_address_override: None,
+            init_genesis: false,
+            is_mining: false,
+            experimental_core2_rpc: false,
+        }
+    }
+}
+
 pub struct NodeShared {
+    pub data_dir: String,
     pub chain: Mutex<PersistentChain>,
     pub mempool: Mutex<Vec<SignedTransaction>>,
     pub connected_peers: Mutex<BTreeSet<String>>,
@@ -275,6 +313,10 @@ pub struct NodeShared {
     pub miner_keypair: TaktKeypair,
     pub miner_address: String,
     pub is_mining: bool,
+    /// Strictly `false` on Mainnet (71400) and when `testnet-experimental-rpc` is disabled.
+    pub experimental_core2_rpc: bool,
+    #[cfg(feature = "testnet-experimental-rpc")]
+    pub asset_registry: Mutex<Option<takt_assets::AssetRegistry>>,
     /// Acik P2P baglanti sayaci (inbound + outbound); peer cap icin kullanilir.
     pub active_connections: AtomicUsize,
     /// Peers'ten gorulen en yuksek blok yuksekligi. Madenci bu yukseklige yetismeden
@@ -291,7 +333,19 @@ impl NodeShared {
         init_genesis: bool,
         is_mining: bool,
     ) -> Result<Arc<Self>, String> {
-        let kp = if let Some(seed_hex) = miner_seed_hex {
+        Self::from_config(NodeConfig {
+            data_dir: data_dir.to_string(),
+            chain_id,
+            miner_seed_hex: miner_seed_hex.map(|s| s.to_string()),
+            miner_address_override: miner_address_override.map(|s| s.to_string()),
+            init_genesis,
+            is_mining,
+            experimental_core2_rpc: false,
+        })
+    }
+
+    pub fn from_config(config: NodeConfig) -> Result<Arc<Self>, String> {
+        let kp = if let Some(seed_hex) = config.miner_seed_hex.as_deref() {
             let clean = seed_hex.strip_prefix("0x").unwrap_or(seed_hex);
             let bytes = hex::decode(clean).map_err(|e| format!("bad miner seed hex: {e}"))?;
             if bytes.len() != 32 {
@@ -304,25 +358,49 @@ impl NodeShared {
             generate_keypair_random().map_err(|e| e.to_string())?
         };
 
-        let miner_address = miner_address_override
-            .map(|s| s.to_string())
+        let miner_address = config
+            .miner_address_override
+            .clone()
             .unwrap_or_else(|| kp.address.clone());
-        let genesis_addr = if init_genesis {
+        let genesis_addr = if config.init_genesis {
             Some(miner_address.as_str())
         } else {
             None
         };
-        let chain = PersistentChain::open(data_dir, chain_id, genesis_addr)?;
+        let chain = PersistentChain::open(&config.data_dir, config.chain_id, genesis_addr)?;
+        let effective_chain_id = chain.state.chain_id;
+        let effective_experimental_rpc = cfg!(feature = "testnet-experimental-rpc")
+            && config.experimental_core2_rpc
+            && config.chain_id != takt_core::MAINNET_CHAIN_ID
+            && effective_chain_id != takt_core::MAINNET_CHAIN_ID;
+
+        #[cfg(feature = "testnet-experimental-rpc")]
+        let asset_registry = if effective_experimental_rpc {
+            Some(
+                takt_assets::AssetRegistry::new(
+                    effective_chain_id,
+                    takt_assets::AssetRegistryConfig::default(),
+                )
+                .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
+
         let (gossip_tx, _) = broadcast::channel(256);
 
         Ok(Arc::new(Self {
+            data_dir: config.data_dir,
             chain: Mutex::new(chain),
             mempool: Mutex::new(Vec::new()),
             connected_peers: Mutex::new(BTreeSet::new()),
             gossip_tx,
             miner_keypair: kp,
             miner_address,
-            is_mining,
+            is_mining: config.is_mining,
+            experimental_core2_rpc: effective_experimental_rpc,
+            #[cfg(feature = "testnet-experimental-rpc")]
+            asset_registry: Mutex::new(asset_registry),
             active_connections: AtomicUsize::new(0),
             best_known_height: AtomicU64::new(0),
         }))
@@ -386,8 +464,9 @@ impl NodeShared {
         let mut max_plus_one = 0u64;
         for tx in mp.iter() {
             let sender_match = match &tx.payload {
-                TxPayload::Transfer { sender, .. }
-                | TxPayload::OpenChannel { sender, .. } => sender == address,
+                TxPayload::Transfer { sender, .. } | TxPayload::OpenChannel { sender, .. } => {
+                    sender == address
+                }
                 TxPayload::CloseChannel { .. } | TxPayload::RefundChannel { .. } => {
                     takt_core::derive_address_from_pubkey(
                         &hex::decode(&tx.public_key_hex).unwrap_or_default(),
@@ -407,11 +486,7 @@ impl NodeShared {
         chrono::Utc::now().timestamp().max(0) as u64
     }
 
-    pub async fn submit_tx(
-        &self,
-        tx: SignedTransaction,
-        gossip: bool,
-    ) -> Result<String, String> {
+    pub async fn submit_tx(&self, tx: SignedTransaction, gossip: bool) -> Result<String, String> {
         let tx_hash_bytes = tx.tx_hash().map_err(|e| e.to_string())?;
         let tx_hash = hex::encode(tx_hash_bytes);
 
@@ -620,19 +695,12 @@ impl NodeShared {
 
         // Core 2.0 SMT'yi ortak ataya geri al ve kazanan dali artimli uygula (derin reorgda tam insa fallback).
         let mut reorged_tree_ok = false;
-        if st.state_tree_v2.can_rollback_to(anc_h)
-            && st.state_tree_v2.rollback_to(anc_h).is_ok()
-        {
+        if st.state_tree_v2.can_rollback_to(anc_h) && st.state_tree_v2.rollback_to(anc_h).is_ok() {
             let mut cursor_state = anchor_state;
             let mut all_ok = true;
             for b in branch.iter() {
-                if apply_block_with_tree_helper(
-                    &mut cursor_state,
-                    &mut st.state_tree_v2,
-                    b,
-                    now,
-                )
-                .is_err()
+                if apply_block_with_tree_helper(&mut cursor_state, &mut st.state_tree_v2, b, now)
+                    .is_err()
                 {
                     all_ok = false;
                     break;
@@ -807,8 +875,8 @@ impl NodeShared {
             BASE_TX_FEE_PULSE,
         )
         .map_err(|e| e.to_string())?;
-        let sig = sign_message(&preimage, &self.miner_keypair.secret_key)
-            .map_err(|e| e.to_string())?;
+        let sig =
+            sign_message(&preimage, &self.miner_keypair.secret_key).map_err(|e| e.to_string())?;
 
         let tx = SignedTransaction {
             chain_id,

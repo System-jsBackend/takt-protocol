@@ -191,7 +191,11 @@ pub async fn dispatch_method(
                 .get("txHash")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "missing 'txHash'".to_string())?;
-            let clean = raw_hash.trim().strip_prefix("0x").unwrap_or(raw_hash.trim()).to_lowercase();
+            let clean = raw_hash
+                .trim()
+                .strip_prefix("0x")
+                .unwrap_or(raw_hash.trim())
+                .to_lowercase();
             if clean.len() != 64 || hex::decode(&clean).is_err() {
                 return Err("invalid 'txHash': expected 64 hex chars".into());
             }
@@ -489,15 +493,18 @@ pub async fn dispatch_method(
                 .get("proofHex")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "missing 'proofHex'".to_string())?;
-            let clean_proof = proof_hex.trim().strip_prefix("0x").unwrap_or(proof_hex.trim());
+            let clean_proof = proof_hex
+                .trim()
+                .strip_prefix("0x")
+                .unwrap_or(proof_hex.trim());
             let proof_bytes =
                 hex::decode(clean_proof).map_err(|e| format!("invalid 'proofHex': {e}"))?;
 
             let valid = if let Some(state_root_hex) =
                 params.get("stateRootV2").and_then(|v| v.as_str())
             {
-                let trusted_state_root = takt_state_tree::decode_hex_32(state_root_hex)
-                    .map_err(|e| e.to_string())?;
+                let trusted_state_root =
+                    takt_state_tree::decode_hex_32(state_root_hex).map_err(|e| e.to_string())?;
                 let smt_root_hex = params
                     .get("smtRootV2")
                     .and_then(|v| v.as_str())
@@ -510,7 +517,8 @@ pub async fn dispatch_method(
                     .get("totalMintedPulse")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| {
-                        "missing 'totalMintedPulse' when verifying against 'stateRootV2'".to_string()
+                        "missing 'totalMintedPulse' when verifying against 'stateRootV2'"
+                            .to_string()
                     })?
                     .trim()
                     .parse::<u128>()
@@ -519,7 +527,8 @@ pub async fn dispatch_method(
                     .get("totalBurnedPulse")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| {
-                        "missing 'totalBurnedPulse' when verifying against 'stateRootV2'".to_string()
+                        "missing 'totalBurnedPulse' when verifying against 'stateRootV2'"
+                            .to_string()
                     })?
                     .trim()
                     .parse::<u128>()
@@ -564,6 +573,92 @@ pub async fn dispatch_method(
                 "trustWarning": takt_state_tree::UNTRUSTED_PROOF_SERVER_WARNING,
             }))
         }
+        #[cfg(feature = "testnet-experimental-rpc")]
+        m if m.starts_with("takt30_") => {
+            if !shared.experimental_core2_rpc {
+                return Err(format!(
+                    "experimental Core 2.0 RPC '{m}' is disabled (requires --experimental-core2-rpc on non-mainnet)"
+                ));
+            }
+            let st = shared.chain.lock().await;
+            if st.state.chain_id == takt_core::MAINNET_CHAIN_ID {
+                return Err(
+                    "experimental TAKT-30 RPCs are strictly forbidden on Mainnet".to_string(),
+                );
+            }
+            drop(st);
+            let reg_guard = shared.asset_registry.lock().await;
+            let reg = reg_guard
+                .as_ref()
+                .ok_or_else(|| "TAKT-30 registry not initialized".to_string())?;
+            takt_assets::dispatch_takt30_rpc(m, &params, reg).map_err(|e| e.to_string())
+        }
+        #[cfg(feature = "testnet-experimental-rpc")]
+        m if matches!(
+            m,
+            "takt_getSnapshotInfo"
+                | "takt_getSnapshotManifest"
+                | "takt_getSnapshotChunk"
+                | "takt_verifySnapshot"
+                | "takt_getPruningStatus"
+                | "takt_getRecoveryStatus"
+        ) =>
+        {
+            if !shared.experimental_core2_rpc {
+                return Err(format!(
+                    "experimental Core 2.0 RPC '{m}' is disabled (requires --experimental-core2-rpc on non-mainnet)"
+                ));
+            }
+            let st = shared.chain.lock().await;
+            if st.state.chain_id == takt_core::MAINNET_CHAIN_ID {
+                return Err(
+                    "experimental pruning/snapshot RPCs are disabled on Mainnet".to_string()
+                );
+            }
+            let ctx = build_pruning_rpc_context(&shared.data_dir, &st);
+            takt_pruning::dispatch_pruning_rpc(m, &params, &ctx).map_err(|e| e.to_string())
+        }
         _ => Err(format!("unknown RPC method: {method}")),
+    }
+}
+
+#[cfg(feature = "testnet-experimental-rpc")]
+fn build_pruning_rpc_context(
+    data_dir: &str,
+    st: &crate::PersistentChain,
+) -> takt_pruning::PruningRpcContext {
+    use takt_pruning::{
+        DiskUsageStats, PruningPolicy, PruningRpcContext, StateAvailability, StateSnapshot,
+    };
+    let genesis_hash = st
+        .get_block(0)
+        .map(|b| b.hash)
+        .unwrap_or_else(|| "00".repeat(32));
+    let policy = PruningPolicy::default();
+    let snap = StateSnapshot::from_chain_state(&st.state, &genesis_hash, Vec::new());
+    let availability = StateAvailability {
+        sync_mode: policy.sync_mode,
+        earliest_available_height: 0,
+        tip_height: st.state.height,
+        latest_snapshot_height: Some(st.state.height),
+        undo_min_height: 0,
+    };
+    let disk_usage =
+        DiskUsageStats::measure_dir(std::path::Path::new(data_dir)).unwrap_or_default();
+    let (manifest, chunks) = match snap {
+        Ok(s) => match s.to_chunks(64 * 1024) {
+            Ok((m, c)) => (Some(m), c),
+            Err(_) => (None, Vec::new()),
+        },
+        Err(_) => (None, Vec::new()),
+    };
+    PruningRpcContext {
+        policy,
+        availability,
+        disk_usage,
+        manifest,
+        chunks,
+        recovery_checkpoint: None,
+        expected_context: None,
     }
 }

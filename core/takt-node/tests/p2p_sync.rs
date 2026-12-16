@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use takt_core::{
-    encode_transfer_binary, generate_keypair_from_seed, sign_message, BASE_TX_FEE_PULSE,
-    SignedTransaction, TESTNET_CHAIN_ID, TxPayload,
+    encode_transfer_binary, generate_keypair_from_seed, sign_message, SignedTransaction, TxPayload,
+    BASE_TX_FEE_PULSE, TESTNET_CHAIN_ID,
 };
 use takt_node::p2p::{run_bootnode_connector, run_p2p_listener};
 use takt_node::NodeShared;
@@ -41,7 +41,10 @@ async fn test_two_node_p2p_sync_and_tx_propagation() {
 
     let l2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
     tokio::spawn(run_p2p_listener(l2, node2.clone()));
-    tokio::spawn(run_bootnode_connector(vec![p2p1.to_string()], node2.clone()));
+    tokio::spawn(run_bootnode_connector(
+        vec![p2p1.to_string()],
+        node2.clone(),
+    ));
 
     // Wait briefly for Hello + genesis sync
     for _ in 0..30 {

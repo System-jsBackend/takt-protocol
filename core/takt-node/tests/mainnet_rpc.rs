@@ -1,7 +1,7 @@
 use serde_json::json;
 use takt_core::{
-    encode_transfer_binary, generate_keypair_from_seed, sign_message, BASE_TX_FEE_PULSE,
-    MAINNET_CHAIN_ID, SignedTransaction, TxPayload,
+    encode_transfer_binary, generate_keypair_from_seed, sign_message, SignedTransaction, TxPayload,
+    BASE_TX_FEE_PULSE, MAINNET_CHAIN_ID,
 };
 use takt_node::rpc::dispatch_method;
 use takt_node::NodeShared;
