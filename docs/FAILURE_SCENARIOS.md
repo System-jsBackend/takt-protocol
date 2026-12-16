@@ -1,0 +1,13 @@
+# TAKT Protocol Core 2.0 — Failure Scenarios & Defensive Behavior
+
+| Failure Scenario | Expected System Behavior | Verification / Evidence |
+|---|---|---|
+| Node restart mid-operation | `PersistentChain::open` reloads sled DB + verifies `meta:state_tree_v2` against live `ChainState` (`state_tree_v2_integration.rs`, `testnet_10_nodes.rs`). | Tested (`archive_restart_ms = 12 ms` on 10-node testnet). |
+| Power cut during snapshot/checkpoint write | Stale `.tmp` files (`snapshot_manifest.json.tmp`, `recovery_checkpoint.json.tmp`) discarded and last committed JSON recovered atomically. | Tested in `pruning_tests::reorg_policy_and_atomic_recovery` and `testnet_10_nodes`. |
+| Corrupted snapshot chunk or manifest tampering | `SnapshotVerifier::verify_manifest_and_chunks` fails immediately with `ChunkVerificationFailed` or `SnapshotHashMismatch`. | Tested in `pruning_tests::corrupted_snapshot_rejection`. |
+| Network partition & rejoin with competing heavy fork | Fork-choice compares `cumulative_work` (`Σ difficulty`), switches to heaviest chain, rolls back `TaktStateTree` via `UndoEntry` (or rebuild fallback), preserves Genesis & supply invariant. | Tested in `fork_choice.rs` and `testnet_10_nodes.rs` (Phase B). |
+| Malicious/untrusted RPC claiming trusted V2 root | `LightVerifier::verify_account_proof_local_trust` forces `TrustedRootSource::UntrustedRpc` and rejects; `PaymentProof::verify_with_tx_inclusion` rejects with `UntrustedRootSource`. | Tested in `light_client_tests.rs` & `payment_proof_tests.rs` (Scenario 7). |
+| Reorged / omitted tx or shallow confirmation depth | `PaymentProof::verify_with_tx_inclusion_policy` fails with `InvalidField("tx_inclusion")` or downgrades `SettlementVerified` to `false` (`InclusionVerified`). | Tested in `payment_proof_tests.rs` (Scenarios 8 & 9). |
+| Unauthorized TAKT-30 mint / renounce bypass / `TAKT` impersonation | Rejected deterministically (`UnauthorizedMintAuthority`, `MintAuthorityRenounced`, `ReservedAssetImpersonation`); native TAKT minted delta strictly `0`. | Tested in `assets_tests.rs`. |
+| Mainnet invocation of shielded / TAKT-30 / experimental RPCs | Rejected by `MAINNET_CHAIN_ID (71400)` guards in `ShieldedPool::new`, `AssetRegistry`, `NodeShared::from_config`, and `rpc::dispatch_method`. | Tested in `shield_tests.rs`, `assets_tests.rs`, `testnet_10_nodes.rs`. |
+| Disk full / Out-of-Memory (`MEDIUM`) | Large temporary builds triggered `ld.exe: No space left on device` when keeping multi-GB uncleaned `target/` caches; runtime node checks use bounded mempool (`4,096`) and block tx cap (`200`), though sled write errors return `Err` cleanly rather than panicking in consensus paths. | Operational mitigation documented; see `ROLLBACK_PLAN.md`. |

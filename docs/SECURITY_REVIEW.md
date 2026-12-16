@@ -1,0 +1,18 @@
+# TAKT Protocol Core 2.0 — Security Review & Severity Findings
+
+## 1. Severity Summary
+| ID | Severity | Component | Finding | Current Mitigation / Status |
+|---|---|---|---|---|
+| SEC-01 | `CRITICAL` | `takt-fold` | Real zkVM recursive STARK proofs cannot be generated/verified without `rzup`/`cargo-risczero` ELF toolchain; deterministic re-execution is not a zero-knowledge succinct proof. | `IS_CRYPTOGRAPHIC_ZK_STARK = false`, `Risc0AdapterConfig` production-disabled, `RISC0_DEV_MODE` proofs unconditionally rejected (`FoldError::DevModeRejectedInProduction`). |
+| SEC-02 | `HIGH` | `takt-shield` | `ConfidentialCommitmentBackend` hides plaintext memos/recipients/values via SHA3-XOF + MAC, **not** ZK range proofs (`IS_ZERO_KNOWLEDGE = false`). Value openings are required by the pool verifier. | Strictly non-mainnet (`MAINNET_CHAIN_ID = 71400` rejected) + `IS_ZERO_KNOWLEDGE = false` / `HAS_ZK_RANGE_CIRCUIT = false` explicitly exposed. |
+| SEC-03 | `HIGH` | `takt-pruning` | A valid snapshot hash alone does NOT prove historical transaction validity against forgery by a malicious snapshot peer. | `pruning_enabled = false` default, trustless pruning explicitly blocked pending Phase 5 STARKs, and snapshot trust notice embedded in RPC/README. |
+| SEC-04 | `MEDIUM` | `takt-light` / `takt-proof` | A malicious RPC/proof server could label its own unauthenticated root with a trusted source enum or claim shallow finality. | `LightVerifier::verify_account_proof_local_trust` forces `UntrustedRpc` unless matched locally in `HeaderTrustAnchor`; `PaymentProof::verify_with_tx_inclusion_policy` separates `SignatureValid`, `InclusionVerified`, and `SettlementVerified` with `min_confirmations` + canonical header linkage. |
+| SEC-05 | `MEDIUM` | `takt-fold` (RISC0) | External RISC Zero Groth16 SNARK wrap over BN254 relies on elliptic-curve pairing assumptions and is **not** post-quantum. | Documented in `core/takt-fold/README.md`; raw FRI STARK verification or PQ folding required for full PQ end-to-end soundness. |
+| SEC-06 | `MEDIUM` | `takt-economics` | All 6 emission models fail majority-capture security tests (`>= 50%` top-miner share -> `Nakamoto = 1`) if hashrate concentrates in one pool/entity. | Address roles separated (`Pool` != `Miner`); Sybil caveat documented; emission alone cannot solve pool centralization. |
+| SEC-07 | `LOW` | `takt-node` | `testnet-experimental-rpc` exposes snapshot & TAKT-30 RPCs if compiled in and enabled via flag. | Double-gated: disabled in default builds, disabled by default at runtime, and forcefully stripped on `chain_id == 71400` in `NodeShared::from_config` + `rpc.rs`. |
+
+## 2. Defensive Audit Checks
+- **Secret Key Logging Audit:** `Select-String` across `core/takt-*\src\*.rs` for `(println!|eprintln!|tracing::|log::)` combined with `(secret_key|vault\.seed|hmac_key|private_key)` returned **0 matches**.
+- **Consensus & Historical Block Compatibility:** `takt-core` `constants.rs`, `pow.rs`, `state.rs`, `wire.rs`, `crypto.rs` consensus logic unchanged (formatting-only normalization in `a0dac4e`). Genesis and historical hashes preserved in `smt_tests.rs` and `testnet_10_nodes.rs`.
+- **Integer Overflow / Underflow & Supply Conservation:** Core L1 (`takt-core`), `takt-shield`, `takt-assets`, `takt-economics`, and `takt-pruning` use `u128` + `checked_*`/`saturating_*` integer accounting for balances, fees, minting, and burning (floating point metrics in `takt-economics` are strictly read-only analytics/Gini/slippage).
+- **Dependency & License Audit:** `131` external crates via `cargo metadata`; 100% permissive (`MIT`, `Apache-2.0`, `BSD-2/3-Clause`, `Unlicense`, `Unicode-3.0`, `BSL-1.0`); zero GPL/AGPL/unlicensed crates.
