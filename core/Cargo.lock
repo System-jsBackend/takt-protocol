@@ -941,6 +941,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "takt-economics"
+version = "1.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "takt-core",
+ "thiserror",
+]
+
+[[package]]
 name = "takt-fold"
 version = "1.4.0"
 dependencies = [
@@ -976,7 +986,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sled",
+ "takt-assets",
  "takt-core",
+ "takt-light",
+ "takt-pruning",
  "takt-state-tree",
  "tokio",
  "tower-http",
