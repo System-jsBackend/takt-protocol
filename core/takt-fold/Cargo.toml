@@ -1,0 +1,17 @@
+[workspace]
+
+[package]
+name = "takt-fold"
+version = "1.4.0"
+edition = "2021"
+license = "MIT"
+description = "Experimental recursive state-transition proof abstraction, deterministic transition verifier, and RISC0 adapter for Takt Protocol Core 2.0 (Phase 5)"
+
+[dependencies]
+takt-core = { path = "../takt-core" }
+takt-state-tree = { path = "../takt-state-tree" }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+hex = "=0.4.3"
+sha3 = "=0.10.9"
+thiserror = "=1.0.69"
