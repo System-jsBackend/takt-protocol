@@ -69,7 +69,10 @@ pub fn decode_hex32(s: &str) -> Result<[u8; 32], WireError> {
     let clean = s.strip_prefix("0x").unwrap_or(s);
     let b = hex::decode(clean).map_err(|e| WireError::Hex(e.to_string()))?;
     if b.len() != 32 {
-        return Err(WireError::Hex(format!("expected 32 bytes, got {}", b.len())));
+        return Err(WireError::Hex(format!(
+            "expected 32 bytes, got {}",
+            b.len()
+        )));
     }
     let mut out = [0u8; 32];
     out.copy_from_slice(&b);
@@ -271,6 +274,7 @@ impl SignedTransaction {
             | TxPayload::CloseChannel { fee_pulse, .. }
             | TxPayload::RefundChannel { fee_pulse, .. } => fee_pulse,
         };
-        s.parse::<u128>().map_err(|e| WireError::Amount(e.to_string()))
+        s.parse::<u128>()
+            .map_err(|e| WireError::Amount(e.to_string()))
     }
 }

@@ -6,8 +6,6 @@ license = "MIT"
 authors = ["Takt Protocol Contributors"]
 description = "TAKT Protocol Core 2.0 Phase 8 Tokenomics, Emission, Concentration & Liquidity Stress-Test Simulation Engine"
 
-[workspace]
-
 [dependencies]
 takt-core = { path = "../takt-core" }
 serde = { version = "=1.0.230", features = ["derive"] }

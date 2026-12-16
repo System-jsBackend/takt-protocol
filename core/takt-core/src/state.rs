@@ -1,6 +1,6 @@
 use crate::constants::{
-    compute_block_reward_pulse, compute_fee_split, BASE_TX_FEE_PULSE, LWMA_WINDOW,
-    MAX_BLOCK_TXS, MAX_FUTURE_BLOCK_DRIFT_SEC, MEDIAN_TIME_PAST_WINDOW, PULSE_PER_TAKT,
+    compute_block_reward_pulse, compute_fee_split, BASE_TX_FEE_PULSE, LWMA_WINDOW, MAX_BLOCK_TXS,
+    MAX_FUTURE_BLOCK_DRIFT_SEC, MEDIAN_TIME_PAST_WINDOW, PULSE_PER_TAKT,
 };
 use crate::crypto::{
     derive_address_from_pubkey, keccak_256, sha3_256, verify_keccak_chain, verify_signature,
@@ -200,8 +200,9 @@ impl ChainState {
     }
 
     pub fn compute_state_root(&self) -> String {
-        let serialized = serde_json::to_vec(&(&self.accounts, &self.channels, self.total_burned_pulse))
-            .unwrap_or_default();
+        let serialized =
+            serde_json::to_vec(&(&self.accounts, &self.channels, self.total_burned_pulse))
+                .unwrap_or_default();
         hex::encode(sha3_256(&serialized))
     }
 
@@ -248,10 +249,18 @@ impl ChainState {
             return Err(StateError::FeeTooLow(fee));
         }
 
-        let pubkey = hex::decode(tx.public_key_hex.strip_prefix("0x").unwrap_or(&tx.public_key_hex))
-            .map_err(|e| WireError::Hex(e.to_string()))?;
-        let sig = hex::decode(tx.signature_hex.strip_prefix("0x").unwrap_or(&tx.signature_hex))
-            .map_err(|e| WireError::Hex(e.to_string()))?;
+        let pubkey = hex::decode(
+            tx.public_key_hex
+                .strip_prefix("0x")
+                .unwrap_or(&tx.public_key_hex),
+        )
+        .map_err(|e| WireError::Hex(e.to_string()))?;
+        let sig = hex::decode(
+            tx.signature_hex
+                .strip_prefix("0x")
+                .unwrap_or(&tx.signature_hex),
+        )
+        .map_err(|e| WireError::Hex(e.to_string()))?;
         let signer_addr =
             derive_address_from_pubkey(&pubkey).map_err(|_| StateError::SignerMismatch)?;
         let preimage = tx.signing_preimage()?;
@@ -327,7 +336,9 @@ impl ChainState {
                     return Err(StateError::SignerMismatch);
                 }
                 if sender == recipient {
-                    return Err(StateError::InvalidTx("sender and recipient must differ".into()));
+                    return Err(StateError::InvalidTx(
+                        "sender and recipient must differ".into(),
+                    ));
                 }
                 let _ = crate::crypto::address_to_hash32(recipient)
                     .map_err(|e| StateError::InvalidTx(e.to_string()))?;
@@ -344,7 +355,9 @@ impl ChainState {
                     .checked_mul(unit_price)
                     .ok_or_else(|| StateError::InvalidTx("channel capacity overflow".into()))?;
                 if deposit < required {
-                    return Err(StateError::InvalidTx("deposit below max_steps * unit_price".into()));
+                    return Err(StateError::InvalidTx(
+                        "deposit below max_steps * unit_price".into(),
+                    ));
                 }
                 let root_hash = decode_hex32(root_hash_hex)?;
                 let ch_id_bytes =
@@ -417,7 +430,11 @@ impl ChainState {
                     return Err(StateError::InvalidTx("invalid steps count".into()));
                 }
 
-                let r = self.accounts.get(&ch.recipient).cloned().unwrap_or_default();
+                let r = self
+                    .accounts
+                    .get(&ch.recipient)
+                    .cloned()
+                    .unwrap_or_default();
                 if tx.nonce != r.nonce {
                     return Err(StateError::InvalidNonce {
                         expected: r.nonce,
@@ -562,7 +579,11 @@ impl ChainState {
 
         let base_reward = compute_block_reward_pulse(next_height);
         let miner_total = base_reward.saturating_add(total_miner_fees);
-        let m = next.accounts.get(miner_address).cloned().unwrap_or_default();
+        let m = next
+            .accounts
+            .get(miner_address)
+            .cloned()
+            .unwrap_or_default();
         next.accounts.insert(
             miner_address.to_string(),
             AccountState {
@@ -722,7 +743,10 @@ impl ChainState {
         next.accounts.insert(
             block.header.miner_address.clone(),
             AccountState {
-                balance_pulse: m.balance_pulse.saturating_add(expected_reward).saturating_add(miner_fees),
+                balance_pulse: m
+                    .balance_pulse
+                    .saturating_add(expected_reward)
+                    .saturating_add(miner_fees),
                 nonce: m.nonce,
             },
         );
@@ -856,8 +880,14 @@ mod tests {
 
         let pk_a = hex::decode(&v.account_a.public_key_hex).unwrap();
         let pk_b = hex::decode(&v.account_b.public_key_hex).unwrap();
-        assert_eq!(derive_address_from_pubkey(&pk_a).unwrap(), v.account_a.address);
-        assert_eq!(derive_address_from_pubkey(&pk_b).unwrap(), v.account_b.address);
+        assert_eq!(
+            derive_address_from_pubkey(&pk_a).unwrap(),
+            v.account_a.address
+        );
+        assert_eq!(
+            derive_address_from_pubkey(&pk_b).unwrap(),
+            v.account_b.address
+        );
 
         let transfer_bytes = encode_transfer_binary(
             chain_id,
@@ -869,7 +899,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(hex::encode(&transfer_bytes), v.transfer.preimage_hex);
-        assert_eq!(hex::encode(sha3_256(&transfer_bytes)), v.transfer.tx_hash_hex);
+        assert_eq!(
+            hex::encode(sha3_256(&transfer_bytes)),
+            v.transfer.tx_hash_hex
+        );
         assert!(verify_signature(
             &transfer_bytes,
             &hex::decode(&v.transfer.signature_hex).unwrap(),
@@ -981,7 +1014,9 @@ mod tests {
 
         for _ in 0..6 {
             ts += 20;
-            let (mut b, _) = state.build_candidate_block(&miner.address, vec![], ts).unwrap();
+            let (mut b, _) = state
+                .build_candidate_block(&miner.address, vec![], ts)
+                .unwrap();
             loop {
                 let p = b.header.pow_hash();
                 if hash_meets_difficulty(&p, b.header.difficulty) {
@@ -1130,7 +1165,10 @@ mod tests {
             .apply_block_at(&future, 1_700_000_100)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("too far in the future"), "unexpected error: {err}");
+        assert!(
+            err.contains("too far in the future"),
+            "unexpected error: {err}"
+        );
 
         // Ayni blok, kendi zamanina yakin bir saatle gecerli olmali.
         state.apply_block_at(&future, future_ts).unwrap();
@@ -1186,7 +1224,10 @@ mod tests {
         over.header.tx_root = ChainState::compute_tx_root(&over.txs).unwrap();
         mine_block(&mut over);
         let err = state.apply_block(&over).unwrap_err().to_string();
-        assert!(err.contains("too many transactions"), "unexpected error: {err}");
+        assert!(
+            err.contains("too many transactions"),
+            "unexpected error: {err}"
+        );
 
         // tx_root bloktaki islemleri temsil etmiyorsa reddedilmeli.
         let (mut bad_root, _) = state
@@ -1222,7 +1263,10 @@ mod tests {
         let (mut b, _) = state
             .build_candidate_block(&miner.address, vec![], stalled_ts)
             .unwrap();
-        assert_eq!(b.header.difficulty, 16, "uzun boslukta zorluk tabana inmeli");
+        assert_eq!(
+            b.header.difficulty, 16,
+            "uzun boslukta zorluk tabana inmeli"
+        );
         mine_block(&mut b);
         state.apply_block_at(&b, stalled_ts + 5).unwrap();
         assert_eq!(state.height, 5_001);
@@ -1240,7 +1284,10 @@ mod tests {
                 .apply_block_at(&fast, next_ts + 5)
                 .unwrap_err()
                 .to_string();
-            assert!(err.contains("difficulty mismatch"), "unexpected error: {err}");
+            assert!(
+                err.contains("difficulty mismatch"),
+                "unexpected error: {err}"
+            );
         }
     }
 }

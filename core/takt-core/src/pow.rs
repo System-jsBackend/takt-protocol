@@ -42,7 +42,10 @@ pub fn eval_takt_rx_pow(header_pow_input: &[u8], nonce: u64) -> [u8; 32] {
     for step in 0..MIX_ROUNDS {
         let idx = ((r0 as usize) ^ step) & (SCRATCHPAD_U64_LEN - 1);
         let loaded = scratch[idx];
-        r0 = r0.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(loaded).rotate_left(13);
+        r0 = r0
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .wrapping_add(loaded)
+            .rotate_left(13);
         r1 ^= loaded.wrapping_add(step as u64);
         let write_idx = (r1 as usize) & (SCRATCHPAD_U64_LEN - 1);
         scratch[write_idx] = r0 ^ r1;
@@ -135,10 +138,7 @@ mod tests {
         // Uzun bosluk olsa bile aktivasyon oncesi v1.4 kurali gecerli: zorluk degismez.
         let ts = DIFFICULTY_DECAY_ACTIVATION_TS - 1;
         assert_eq!(effective_difficulty(13_428_736, 0, ts), 13_428_736);
-        assert_eq!(
-            effective_difficulty(13_428_736, ts - 3_600, ts),
-            13_428_736
-        );
+        assert_eq!(effective_difficulty(13_428_736, ts - 3_600, ts), 13_428_736);
         assert_eq!(effective_difficulty(16, ts - 3_600, ts), 16);
     }
 

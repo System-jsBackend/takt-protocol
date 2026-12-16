@@ -92,8 +92,7 @@ pub fn generate_keypair_from_seed(seed32: [u8; 32]) -> Result<TaktKeypair, Crypt
 
 pub fn hash32_to_address(hash32: &[u8; 32]) -> Result<String, CryptoError> {
     let hrp = Hrp::parse("takt").map_err(|e| CryptoError::InvalidAddress(e.to_string()))?;
-    bech32::encode::<Bech32m>(hrp, hash32)
-        .map_err(|e| CryptoError::InvalidAddress(e.to_string()))
+    bech32::encode::<Bech32m>(hrp, hash32).map_err(|e| CryptoError::InvalidAddress(e.to_string()))
 }
 
 pub fn derive_address_from_pubkey(pubkey: &[u8]) -> Result<String, CryptoError> {
@@ -125,13 +124,17 @@ pub fn address_to_hash32(addr: &str) -> Result<[u8; 32], CryptoError> {
     Ok(out)
 }
 
-pub fn sign_message(msg: &[u8], secret_key_bytes: &[u8]) -> Result<[u8; ML_DSA_65_SIG_LEN], CryptoError> {
+pub fn sign_message(
+    msg: &[u8],
+    secret_key_bytes: &[u8],
+) -> Result<[u8; ML_DSA_65_SIG_LEN], CryptoError> {
     let sk_arr: [u8; ML_DSA_65_SK_LEN] = secret_key_bytes
         .try_into()
         .map_err(|_| CryptoError::InvalidSecretKey)?;
     let sk =
         ml_dsa_65::PrivateKey::try_from_bytes(sk_arr).map_err(|_| CryptoError::InvalidSecretKey)?;
-    sk.try_sign(msg, &[]).map_err(|_| CryptoError::KeyOrSignFailed)
+    sk.try_sign(msg, &[])
+        .map_err(|_| CryptoError::KeyOrSignFailed)
 }
 
 pub fn verify_signature(msg: &[u8], sig_bytes: &[u8], pubkey_bytes: &[u8]) -> bool {

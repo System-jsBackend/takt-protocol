@@ -3,7 +3,7 @@ use crate::encoding::{
     compute_state_commitment_v2, StateTreeError,
 };
 use crate::hasher::Sha3_256Hasher;
-use crate::proof::{AccountProof, verify_account_proof_against_smt_root};
+use crate::proof::{verify_account_proof_against_smt_root, AccountProof};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sparse_merkle_tree::{
@@ -330,16 +330,27 @@ impl TaktStateTree {
         if account_deltas.len() >= PARALLEL_BATCH_THRESHOLD {
             let acc_leaves = account_deltas
                 .par_iter()
-                .map(|d| Ok((account_key(d.address)?, account_state_leaf_value(d.updated.as_ref()))))
+                .map(|d| {
+                    Ok((
+                        account_key(d.address)?,
+                        account_state_leaf_value(d.updated.as_ref()),
+                    ))
+                })
                 .collect::<Result<Vec<_>, StateTreeError>>()?;
             leaves.extend(acc_leaves);
         } else {
             for d in account_deltas {
-                leaves.push((account_key(d.address)?, account_state_leaf_value(d.updated.as_ref())));
+                leaves.push((
+                    account_key(d.address)?,
+                    account_state_leaf_value(d.updated.as_ref()),
+                ));
             }
         }
         for d in channel_deltas {
-            leaves.push((channel_key(d.channel_id), channel_leaf_value(d.updated.as_ref())?));
+            leaves.push((
+                channel_key(d.channel_id),
+                channel_leaf_value(d.updated.as_ref())?,
+            ));
         }
 
         self.apply_raw_leaves(leaves)?;
@@ -367,13 +378,20 @@ impl TaktStateTree {
             });
         }
         while self.height > target_height {
-            let entry = self.undo_log.pop_back().ok_or(StateTreeError::InvalidRollback {
-                current: self.height,
-                target: target_height,
-            })?;
-            let mut leaves = Vec::with_capacity(entry.prev_accounts.len() + entry.prev_channels.len());
+            let entry = self
+                .undo_log
+                .pop_back()
+                .ok_or(StateTreeError::InvalidRollback {
+                    current: self.height,
+                    target: target_height,
+                })?;
+            let mut leaves =
+                Vec::with_capacity(entry.prev_accounts.len() + entry.prev_channels.len());
             for (addr, prev_acc) in &entry.prev_accounts {
-                leaves.push((account_key(addr)?, account_state_leaf_value(prev_acc.as_ref())));
+                leaves.push((
+                    account_key(addr)?,
+                    account_state_leaf_value(prev_acc.as_ref()),
+                ));
             }
             for (cid, prev_ch) in &entry.prev_channels {
                 leaves.push((channel_key(cid), channel_leaf_value(prev_ch.as_ref())?));
@@ -464,7 +482,10 @@ impl TaktStateTree {
     /// Updates a batch of pre-hashed `(H256 key, H256 value)` leaves.
     /// Uses 64-shard `rayon` parallelism and path-compressed `trie` construction when batch
     /// size >= `PARALLEL_BATCH_THRESHOLD`, yielding bit-identical roots and proofs to `trie_tree`.
-    pub fn apply_raw_leaves(&mut self, mut leaves: Vec<(H256, H256)>) -> Result<[u8; 32], StateTreeError> {
+    pub fn apply_raw_leaves(
+        &mut self,
+        mut leaves: Vec<(H256, H256)>,
+    ) -> Result<[u8; 32], StateTreeError> {
         if leaves.is_empty() {
             return Ok(self.smt_root());
         }
@@ -568,7 +589,8 @@ fn build_shard_trie(shard_leaves: Vec<(H256, H256)>) -> ShardTrieOutput {
         let (k, v) = shard_leaves[0];
         ShardRootItem::SingleLeaf(k, v)
     } else {
-        let mv = build_subtree_at_parent(&shard_leaves, PARALLEL_SPLIT_HEIGHT as u16, &mut branches);
+        let mv =
+            build_subtree_at_parent(&shard_leaves, PARALLEL_SPLIT_HEIGHT as u16, &mut branches);
         ShardRootItem::Subtree(shard_leaves[0].0, mv)
     };
     ShardTrieOutput {

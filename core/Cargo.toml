@@ -8,6 +8,7 @@ members = [
     "takt-fold",
     "takt-pruning",
     "takt-assets",
+    "takt-economics",
     "takt-node",
 ]
 resolver = "2"

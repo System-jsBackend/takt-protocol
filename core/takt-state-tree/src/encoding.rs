@@ -34,7 +34,8 @@ pub fn account_key_from_hash32(hash32: &[u8; 32]) -> H256 {
 
 /// Derives a deterministic 256-bit SMT leaf key from a `takt1...` Bech32m address.
 pub fn account_key(address: &str) -> Result<H256, StateTreeError> {
-    let h32 = address_to_hash32(address).map_err(|e| StateTreeError::InvalidAddress(e.to_string()))?;
+    let h32 =
+        address_to_hash32(address).map_err(|e| StateTreeError::InvalidAddress(e.to_string()))?;
     Ok(account_key_from_hash32(&h32))
 }
 
@@ -55,7 +56,10 @@ pub fn decode_account_binary(bytes: &[u8; 24]) -> (u128, u64) {
     let mut nonce_bytes = [0u8; 8];
     bal_bytes.copy_from_slice(&bytes[0..16]);
     nonce_bytes.copy_from_slice(&bytes[16..24]);
-    (u128::from_be_bytes(bal_bytes), u64::from_be_bytes(nonce_bytes))
+    (
+        u128::from_be_bytes(bal_bytes),
+        u64::from_be_bytes(nonce_bytes),
+    )
 }
 
 /// Computes the SMT leaf commitment for an account.
@@ -80,7 +84,11 @@ pub fn account_state_leaf_value(account: Option<&AccountState>) -> H256 {
 
 /// Derives a deterministic 256-bit SMT leaf key for a payment channel (`TAKT_SMT_V2:CHAN_KEY:`).
 pub fn channel_key(channel_id: &str) -> H256 {
-    let clean = channel_id.trim().strip_prefix("0x").unwrap_or(channel_id.trim()).to_lowercase();
+    let clean = channel_id
+        .trim()
+        .strip_prefix("0x")
+        .unwrap_or(channel_id.trim())
+        .to_lowercase();
     H256::from(sha3_256_tagged(TAG_CHANNEL_KEY, clean.as_bytes()))
 }
 
@@ -90,15 +98,24 @@ pub fn encode_channel_binary(ch: &ChannelState) -> Result<Vec<u8>, StateTreeErro
         .map_err(|e| StateTreeError::InvalidChannelId(ch.channel_id.clone(), e.to_string()))?;
     let recipient_h32 = address_to_hash32(&ch.recipient)
         .map_err(|e| StateTreeError::InvalidChannelId(ch.channel_id.clone(), e.to_string()))?;
-    let root_bytes = hex::decode(ch.root_hash_hex.strip_prefix("0x").unwrap_or(&ch.root_hash_hex))
-        .map_err(|e| StateTreeError::InvalidChannelId(ch.channel_id.clone(), e.to_string()))?;
+    let root_bytes = hex::decode(
+        ch.root_hash_hex
+            .strip_prefix("0x")
+            .unwrap_or(&ch.root_hash_hex),
+    )
+    .map_err(|e| StateTreeError::InvalidChannelId(ch.channel_id.clone(), e.to_string()))?;
     if root_bytes.len() != 32 {
         return Err(StateTreeError::InvalidChannelId(
             ch.channel_id.clone(),
             format!("expected 32-byte root_hash_hex, got {}", root_bytes.len()),
         ));
     }
-    let clean_cid = ch.channel_id.trim().strip_prefix("0x").unwrap_or(ch.channel_id.trim()).to_lowercase();
+    let clean_cid = ch
+        .channel_id
+        .trim()
+        .strip_prefix("0x")
+        .unwrap_or(ch.channel_id.trim())
+        .to_lowercase();
     let cid_bytes = clean_cid.as_bytes();
     let status_byte: u8 = match ch.status {
         ChannelStatus::OPEN => 0,

@@ -242,7 +242,10 @@ fn test_nonexistent_account_and_domain_separation() {
 
     // Binary encoding roundtrip
     let encoded = encode_account_binary(acct.balance_pulse, acct.nonce);
-    assert_eq!(decode_account_binary(&encoded), (acct.balance_pulse, acct.nonce));
+    assert_eq!(
+        decode_account_binary(&encoded),
+        (acct.balance_pulse, acct.nonce)
+    );
 
     // Domain separation between account key and channel key even for identical bytes
     assert_ne!(
@@ -373,10 +376,21 @@ fn mine_test_block(
     }
 }
 
-fn step_state_and_tree(state: &mut ChainState, tree: &mut TaktStateTree, block: &takt_core::Block, ts: u64) {
+fn step_state_and_tree(
+    state: &mut ChainState,
+    tree: &mut TaktStateTree,
+    block: &takt_core::Block,
+    ts: u64,
+) {
     let (accts, chans) = collect_block_touched_keys(state, block);
-    let prev_accts: Vec<_> = accts.iter().map(|a| state.accounts.get(a).cloned()).collect();
-    let prev_chans: Vec<_> = chans.iter().map(|c| state.channels.get(c).cloned()).collect();
+    let prev_accts: Vec<_> = accts
+        .iter()
+        .map(|a| state.accounts.get(a).cloned())
+        .collect();
+    let prev_chans: Vec<_> = chans
+        .iter()
+        .map(|c| state.channels.get(c).cloned())
+        .collect();
     state.apply_block_at(block, ts).unwrap();
     let ad: Vec<_> = accts
         .iter()
@@ -477,21 +491,15 @@ fn test_incremental_vs_scratch_determinism_reorg_and_old_hashes_preserved() {
 
     // Startup verification passes on valid checkpoint, fails on tampered checkpoint
     let valid_cp = rebuilt_h3.checkpoint();
-    assert!(TaktStateTree::load_and_verify_from_chain_state(
-        &state_a,
-        Some(&valid_cp),
-        vec![]
-    )
-    .is_ok());
+    assert!(
+        TaktStateTree::load_and_verify_from_chain_state(&state_a, Some(&valid_cp), vec![]).is_ok()
+    );
 
     let bad_cp = StateTreeCheckpoint {
         smt_root_v2: "ff".repeat(32),
         ..valid_cp
     };
-    assert!(TaktStateTree::load_and_verify_from_chain_state(
-        &state_a,
-        Some(&bad_cp),
-        vec![]
-    )
-    .is_err());
+    assert!(
+        TaktStateTree::load_and_verify_from_chain_state(&state_a, Some(&bad_cp), vec![]).is_err()
+    );
 }
