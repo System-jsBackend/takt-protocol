@@ -49,7 +49,9 @@ fn build_branch(
     first_txs: Vec<SignedTransaction>,
 ) -> Vec<Block> {
     let mut state = ChainState::new(TESTNET_CHAIN_ID);
-    state.apply_block_at(genesis, genesis.header.timestamp).unwrap();
+    state
+        .apply_block_at(genesis, genesis.header.timestamp)
+        .unwrap();
     let mut out = Vec::new();
     for (idx, ts) in timestamps.iter().enumerate() {
         let txs = if idx == 0 { first_txs.clone() } else { vec![] };
@@ -94,7 +96,11 @@ async fn test_heaviest_chain_reorg_and_height_alone_does_not_win() {
     assert_eq!(node.accept_blocks(canon.clone()).await, 2);
     assert_eq!(node.chain_info().await["height"], 2);
     assert_eq!(
-        node.chain.lock().await.state.get_balance(&recipient.address),
+        node.chain
+            .lock()
+            .await
+            .state
+            .get_balance(&recipient.address),
         1_000_000_000_000
     );
 
@@ -127,8 +133,17 @@ async fn test_heaviest_chain_reorg_and_height_alone_does_not_win() {
     // 3) Daha uzun ama daha hafif dal (yavas zaman damgalari) kabul edilmemeli:
     //    yukseklik tek basina kazanmaz, kumulatif is kazanir.
     let miner_c = generate_keypair_from_seed([0x66u8; 32]).unwrap();
-    let light = build_branch(&genesis, &miner_c, &[g + 300, g + 600, g + 900, g + 1200], vec![]);
-    assert_eq!(node.accept_blocks(light).await, 0, "lighter branch must be rejected");
+    let light = build_branch(
+        &genesis,
+        &miner_c,
+        &[g + 300, g + 600, g + 900, g + 1200],
+        vec![],
+    );
+    assert_eq!(
+        node.accept_blocks(light).await,
+        0,
+        "lighter branch must be rejected"
+    );
     let info_after = node.chain_info().await;
     assert_eq!(info_after["height"], 3);
     assert_eq!(info_after["tipHash"].as_str().unwrap(), heavy[2].hash);

@@ -131,7 +131,9 @@ async fn handle_peer_stream(
                     };
                     if let Some(next_h) = my_height {
                         if height >= next_h || next_h == 0 {
-                            let req = P2pMessage::GetBlocks { from_height: next_h };
+                            let req = P2pMessage::GetBlocks {
+                                from_height: next_h,
+                            };
                             let bytes = serde_json::to_vec(&req).unwrap_or_default();
                             let mut w = writer_for_read.lock().await;
                             let _ = w.write_all(&(bytes.len() as u32).to_be_bytes()).await;
@@ -148,7 +150,10 @@ async fn handle_peer_stream(
                     let resp = P2pMessage::Blocks { blocks };
                     let bytes = serde_json::to_vec(&resp).unwrap_or_default();
                     let mut w = writer_for_read.lock().await;
-                    if w.write_all(&(bytes.len() as u32).to_be_bytes()).await.is_err() {
+                    if w.write_all(&(bytes.len() as u32).to_be_bytes())
+                        .await
+                        .is_err()
+                    {
                         break;
                     }
                     if w.write_all(&bytes).await.is_err() {
@@ -200,7 +205,8 @@ async fn handle_peer_stream(
                                 let all_known = !batch_meta.is_empty()
                                     && batch_meta.iter().all(|(bh, bhash)| {
                                         *bh <= h
-                                            && st.get_block(*bh)
+                                            && st
+                                                .get_block(*bh)
                                                 .map(|l| l.hash == *bhash)
                                                 .unwrap_or(false)
                                     });
@@ -284,12 +290,17 @@ async fn handle_peer_stream(
                     0
                 }
             };
-            let req = P2pMessage::GetBlocks { from_height: next_h };
+            let req = P2pMessage::GetBlocks {
+                from_height: next_h,
+            };
             let Ok(bytes) = serde_json::to_vec(&req) else {
                 break;
             };
             let mut w = sync_writer.lock().await;
-            if w.write_all(&(bytes.len() as u32).to_be_bytes()).await.is_err() {
+            if w.write_all(&(bytes.len() as u32).to_be_bytes())
+                .await
+                .is_err()
+            {
                 break;
             }
             if w.write_all(&bytes).await.is_err() {
@@ -309,7 +320,10 @@ async fn handle_peer_stream(
                 continue;
             };
             let mut w = writer_shared.lock().await;
-            if w.write_all(&(bytes.len() as u32).to_be_bytes()).await.is_err() {
+            if w.write_all(&(bytes.len() as u32).to_be_bytes())
+                .await
+                .is_err()
+            {
                 break;
             }
             if w.write_all(&bytes).await.is_err() {

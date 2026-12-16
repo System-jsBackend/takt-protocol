@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use takt_core::TESTNET_CHAIN_ID;
 use takt_node::p2p::{run_bootnode_connector, run_p2p_listener};
 use takt_node::rpc::build_router;
-use takt_node::{run_miner_loop, NodeShared};
+use takt_node::{run_miner_loop, NodeConfig, NodeShared};
 use tokio::net::TcpListener;
 
 #[tokio::main]
@@ -38,6 +38,7 @@ async fn main() {
     let mut miner_address: Option<String> = None;
     let mut chain_id = TESTNET_CHAIN_ID;
     let mut block_pace_secs = 20u64;
+    let mut experimental_core2_rpc = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -95,6 +96,10 @@ async fn main() {
                 miner_threads = args[i + 1].parse::<usize>().unwrap_or(1).clamp(1, 64);
                 i += 2;
             }
+            "--experimental-core2-rpc" => {
+                experimental_core2_rpc = true;
+                i += 1;
+            }
             other => {
                 eprintln!("Unknown argument ignored: {other}");
                 i += 1;
@@ -105,14 +110,21 @@ async fn main() {
     // Genesis YALNIZCA tek basina (bootnode yokken) olusturulur.
     // Aksi halde --mine + --bootnodes ile baslayan dugum kendi genesis'ini uretip agdan ayrilir.
     let init_genesis = bootnodes.is_empty();
-    let shared = NodeShared::new(
-        &data_dir,
+    if experimental_core2_rpc && chain_id == takt_core::MAINNET_CHAIN_ID {
+        eprintln!(
+            "WARNING: --experimental-core2-rpc is permanently disabled on Mainnet (chain_id=71400); ignoring flag."
+        );
+        experimental_core2_rpc = false;
+    }
+    let shared = NodeShared::from_config(NodeConfig {
+        data_dir: data_dir.clone(),
         chain_id,
-        miner_seed_hex.as_deref(),
-        miner_address.as_deref(),
+        miner_seed_hex,
+        miner_address_override: miner_address,
         init_genesis,
-        mine,
-    )
+        is_mining: mine,
+        experimental_core2_rpc,
+    })
     .expect("failed to initialize NodeShared");
 
     println!(
@@ -135,16 +147,25 @@ async fn main() {
     tokio::spawn(async {
         let current = env!("CARGO_PKG_VERSION");
         loop {
-            if let Ok(out) = tokio::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
-                .args(["-fsSL", "--max-time", "4", "https://labs.aifast.com.tr/version.json"])
-                .output()
-                .await
+            if let Ok(out) =
+                tokio::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
+                    .args([
+                        "-fsSL",
+                        "--max-time",
+                        "4",
+                        "https://labs.aifast.com.tr/version.json",
+                    ])
+                    .output()
+                    .await
             {
                 if out.status.success() {
                     if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
                         if let Some(latest) = v.get("nodeVersion").and_then(|x| x.as_str()) {
                             if latest != current {
-                                let url = v.get("releaseUrl").and_then(|x| x.as_str()).unwrap_or("https://labs.aifast.com.tr/releases.php");
+                                let url = v
+                                    .get("releaseUrl")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("https://labs.aifast.com.tr/releases.php");
                                 println!("[UPDATE] New takt-node version v{} available (running v{}): {}", latest, current, url);
                             }
                         }
@@ -166,7 +187,11 @@ async fn main() {
     }
 
     if mine {
-        tokio::spawn(run_miner_loop(shared.clone(), block_pace_secs, miner_threads));
+        tokio::spawn(run_miner_loop(
+            shared.clone(),
+            block_pace_secs,
+            miner_threads,
+        ));
     }
 
     let rpc_addr: SocketAddr = rpc_listen.parse().expect("invalid --rpc-listen");
