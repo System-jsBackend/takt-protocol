@@ -86,8 +86,27 @@ pub struct PaymentVerificationReport {
     pub signature_valid: bool,
     pub inclusion_verified: bool,
     pub settlement_verified: bool,
+    pub confirmations: u64,
+    pub canonical_chain_verified: bool,
     pub stage: PaymentVerificationStage,
     pub verdict: VerificationVerdict,
+}
+
+/// Canonical settlement policy enforcing minimum confirmation depth and continuous header linkage.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SettlementPolicy {
+    pub min_confirmations: u64,
+    pub require_canonical_tip: bool,
+}
+
+impl Default for SettlementPolicy {
+    fn default() -> Self {
+        Self {
+            min_confirmations: 1,
+            require_canonical_tip: true,
+        }
+    }
 }
 
 /// Verifiable single-payment receipt for Takt Protocol Core 2.0 (ZIP-0311 inspired).
@@ -502,6 +521,8 @@ impl PaymentProof {
             signature_valid: true,
             inclusion_verified: true,
             settlement_verified,
+            confirmations: if settlement_verified { 1 } else { 0 },
+            canonical_chain_verified: settlement_verified,
             stage,
             verdict: VerificationVerdict {
                 valid: true,
@@ -510,6 +531,108 @@ impl PaymentProof {
                 warnings,
             },
         })
+    }
+
+    /// Canonical chain-linkage & confirmation-depth enforced payment verification.
+    ///
+    /// - `header_window` must contain consecutive canonical headers ending at the tip whose
+    ///   `prev_hash` links are intact (`window[i].prev_hash == window[i-1].block_hash_hex()`),
+    ///   containing `header` (at `self.block_height`).
+    /// - Requires `confirmations = (tip.height - header.height) + 1 >= policy.min_confirmations`
+    ///   and an independent `trusted_anchor` at the tip or payment height before returning
+    ///   `SettlementVerified`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_with_tx_inclusion_policy(
+        &self,
+        expected_chain_id: u64,
+        expected_recipient: Option<&str>,
+        tx: &SignedTransaction,
+        block_txs: &[SignedTransaction],
+        header: &BlockHeader,
+        header_window: &[BlockHeader],
+        trusted_anchor: Option<&ExperimentalStateRootV2>,
+        policy: SettlementPolicy,
+    ) -> Result<PaymentVerificationReport, ProofError> {
+        let mut report = self.verify_with_tx_inclusion(
+            expected_chain_id,
+            expected_recipient,
+            tx,
+            block_txs,
+            header,
+            None,
+        )?;
+
+        let mut canonical_chain_verified = !header_window.is_empty();
+        for w in header_window.windows(2) {
+            if w[1].height != w[0].height + 1 || w[1].prev_hash != w[0].block_hash_hex() {
+                canonical_chain_verified = false;
+                break;
+            }
+            if !hash_meets_difficulty(&w[1].pow_hash(), w[1].difficulty) {
+                canonical_chain_verified = false;
+                break;
+            }
+        }
+        let in_window = header_window
+            .iter()
+            .any(|h| h.height == header.height && h.block_hash_hex() == header.block_hash_hex());
+        canonical_chain_verified &= in_window;
+
+        let confirmations = if canonical_chain_verified {
+            header_window
+                .last()
+                .map(|tip| tip.height.saturating_sub(header.height) + 1)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        let mut warnings = report.verdict.warnings.clone();
+        let settlement_verified = if !canonical_chain_verified && policy.require_canonical_tip {
+            warnings.push(
+                "Header is not linked into canonical header_window; SettlementVerified is false."
+                    .to_string(),
+            );
+            false
+        } else if confirmations < policy.min_confirmations {
+            warnings.push(format!(
+                "Insufficient confirmation depth: have {confirmations}, need {}.",
+                policy.min_confirmations
+            ));
+            false
+        } else if let Some(anchor) = trusted_anchor {
+            if !anchor.source.is_independently_trusted() {
+                return Err(ProofError::UntrustedRootSource);
+            }
+            // Anchor may pin either the canonical tip in header_window or the block itself.
+            let anchor_matches_window = header_window
+                .iter()
+                .any(|h| h.height == anchor.height && h.block_hash() == anchor.block_hash);
+            if !anchor_matches_window {
+                return Err(ProofError::RootAnchorMismatch);
+            }
+            if anchor.height == self.block_height {
+                self.verify_against_anchor(anchor)?;
+            }
+            true
+        } else {
+            warnings.push(
+                "No independent trust anchor supplied; SettlementVerified is false.".to_string(),
+            );
+            false
+        };
+
+        report.confirmations = confirmations;
+        report.canonical_chain_verified = canonical_chain_verified;
+        report.settlement_verified = settlement_verified;
+        report.verdict.trusted_root_used = settlement_verified;
+        report.verdict.warnings = warnings;
+        report.stage = if settlement_verified {
+            PaymentVerificationStage::SettlementVerified
+        } else {
+            PaymentVerificationStage::InclusionVerified
+        };
+        Ok(report)
     }
 
     fn verify_selective_disclosure(&self) -> Result<(), ProofError> {

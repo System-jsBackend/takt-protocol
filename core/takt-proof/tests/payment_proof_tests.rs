@@ -1,10 +1,12 @@
-use takt_core::constants::{MAINNET_CHAIN_ID, PULSE_PER_TAKT, TESTNET_CHAIN_ID};
-use takt_core::core2::{ExperimentalStateRootV2, TrustedRootSource};
-use takt_core::crypto::generate_keypair_from_seed;
-use takt_core::state::AccountState;
+use takt_core::constants::{BASE_TX_FEE_PULSE, MAINNET_CHAIN_ID, PULSE_PER_TAKT, TESTNET_CHAIN_ID};
+use takt_core::core2::{ExperimentalStateRootV2, PaymentVerificationStage, TrustedRootSource};
+use takt_core::crypto::{generate_keypair_from_seed, sign_message};
+use takt_core::pow::hash_meets_difficulty;
+use takt_core::state::{AccountState, BlockHeader, ChainState};
+use takt_core::wire::{encode_transfer_binary, SignedTransaction, TxPayload};
 use takt_proof::{
     derive_blinding, DisclosurePolicy, PaymentProof, PaymentProofInput, ProofError,
-    PROVENANCE_DISCLAIMER, QR_COMPACT_URI_PREFIX, QR_URI_PREFIX,
+    SettlementPolicy, PROVENANCE_DISCLAIMER, QR_COMPACT_URI_PREFIX, QR_URI_PREFIX,
 };
 use takt_state_tree::{AccountDelta, TaktStateTree};
 
@@ -422,5 +424,370 @@ fn verifies_attached_state_tree_account_proof_against_trusted_anchor() {
     assert!(matches!(
         bad_ap.verify_with_trusted_anchor(TESTNET_CHAIN_ID, None, &anchor),
         Err(ProofError::StateTree(_))
+    ));
+}
+
+fn mine_test_header(mut hdr: BlockHeader) -> BlockHeader {
+    hdr.difficulty = 4;
+    while !hash_meets_difficulty(&hdr.pow_hash(), hdr.difficulty) {
+        hdr.nonce += 1;
+    }
+    hdr
+}
+
+fn decode_hex32(hex_str: &str) -> [u8; 32] {
+    let b = hex::decode(hex_str).unwrap();
+    b.try_into().unwrap()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_signed_transfer(
+    chain_id: u64,
+    nonce: u64,
+    sender: &str,
+    recipient: &str,
+    amount_pulse: u128,
+    fee_pulse: u128,
+    pubkey: &[u8],
+    secret_key: &[u8],
+) -> SignedTransaction {
+    let preimage =
+        encode_transfer_binary(chain_id, nonce, sender, recipient, amount_pulse, fee_pulse)
+            .unwrap();
+    let sig = sign_message(&preimage, secret_key).unwrap();
+    SignedTransaction {
+        chain_id,
+        nonce,
+        payload: TxPayload::Transfer {
+            sender: sender.to_string(),
+            recipient: recipient.to_string(),
+            amount_pulse: amount_pulse.to_string(),
+            fee_pulse: fee_pulse.to_string(),
+        },
+        public_key_hex: hex::encode(pubkey),
+        signature_hex: hex::encode(sig),
+    }
+}
+
+#[test]
+fn verify_with_tx_inclusion_10_scenarios() {
+    let miner = generate_keypair_from_seed([21u8; 32]).unwrap();
+    let sender = generate_keypair_from_seed([22u8; 32]).unwrap();
+    let recipient = generate_keypair_from_seed([23u8; 32]).unwrap();
+    let decoy = generate_keypair_from_seed([24u8; 32]).unwrap();
+
+    let amount = 5 * PULSE_PER_TAKT;
+    let tx: SignedTransaction = make_signed_transfer(
+        TESTNET_CHAIN_ID,
+        0,
+        &sender.address,
+        &recipient.address,
+        amount,
+        BASE_TX_FEE_PULSE,
+        &sender.public_key,
+        &sender.secret_key,
+    );
+    let tx_id = tx.tx_hash().unwrap();
+    let block_txs = vec![tx.clone()];
+    let tx_root_hex = ChainState::compute_tx_root(&block_txs).unwrap();
+    let tx_root = decode_hex32(&tx_root_hex);
+
+    let mut tree = TaktStateTree::new(0, "00".repeat(32), 0, 0);
+    tree.apply_block_delta(
+        1,
+        "11".repeat(32),
+        &[AccountDelta {
+            address: &recipient.address,
+            previous: None,
+            updated: Some(AccountState {
+                balance_pulse: amount,
+                nonce: 0,
+            }),
+        }],
+        &[],
+        16 * PULSE_PER_TAKT,
+        0,
+    )
+    .unwrap();
+    let smt_root = tree.smt_root();
+    let state_root_v2 = tree.state_root_v2();
+
+    let h0 = mine_test_header(BlockHeader {
+        height: 0,
+        chain_id: TESTNET_CHAIN_ID,
+        prev_hash: "00".repeat(32),
+        tx_root: "00".repeat(32),
+        state_root: "aa".repeat(32),
+        timestamp: 1_700_000_000,
+        difficulty: 4,
+        nonce: 0,
+        miner_address: miner.address.clone(),
+        reward_pulse: (8 * PULSE_PER_TAKT).to_string(),
+        burned_pulse: "0".to_string(),
+    });
+    let h1 = mine_test_header(BlockHeader {
+        height: 1,
+        chain_id: TESTNET_CHAIN_ID,
+        prev_hash: h0.block_hash_hex(),
+        tx_root: tx_root_hex.clone(),
+        state_root: hex::encode(state_root_v2),
+        timestamp: 1_700_000_020,
+        difficulty: 4,
+        nonce: 0,
+        miner_address: miner.address.clone(),
+        reward_pulse: (8 * PULSE_PER_TAKT).to_string(),
+        burned_pulse: "0".to_string(),
+    });
+    let h2 = mine_test_header(BlockHeader {
+        height: 2,
+        chain_id: TESTNET_CHAIN_ID,
+        prev_hash: h1.block_hash_hex(),
+        tx_root: ChainState::compute_tx_root(&[]).unwrap(),
+        state_root: hex::encode(state_root_v2),
+        timestamp: 1_700_000_040,
+        difficulty: 4,
+        nonce: 0,
+        miner_address: miner.address.clone(),
+        reward_pulse: (8 * PULSE_PER_TAKT).to_string(),
+        burned_pulse: "0".to_string(),
+    });
+
+    let input = PaymentProofInput {
+        chain_id: TESTNET_CHAIN_ID,
+        tx_id,
+        sender_address: sender.address.clone(),
+        recipient: recipient.address.clone(),
+        amount_pulse: amount,
+        block_height: 1,
+        block_hash: h1.block_hash(),
+        tx_root,
+        state_root_v2,
+        memo: Some("order-100".to_string()),
+        timestamp: 1_700_000_020,
+        sender_blinding: derive_blinding(&[1u8; 32], b"s", &tx_id),
+        memo_blinding: derive_blinding(&[1u8; 32], b"m", &tx_id),
+        timestamp_blinding: derive_blinding(&[1u8; 32], b"t", &tx_id),
+        disclosure: DisclosurePolicy::full(),
+        account_proof: None,
+    };
+    let proof = PaymentProof::create(&input, &sender.secret_key, &sender.public_key).unwrap();
+    let trusted_anchor = sample_anchor(
+        1,
+        h1.block_hash(),
+        smt_root,
+        state_root_v2,
+        TrustedRootSource::Checkpoint {
+            height: 1,
+            block_hash_hex: h1.block_hash_hex(),
+        },
+    );
+
+    // 1. Valid payment with canonical window + 2 confirmations -> SettlementVerified
+    let rep_ok = proof
+        .verify_with_tx_inclusion_policy(
+            TESTNET_CHAIN_ID,
+            Some(&recipient.address),
+            &tx,
+            &block_txs,
+            &h1,
+            &[h0.clone(), h1.clone(), h2.clone()],
+            Some(&trusted_anchor),
+            SettlementPolicy {
+                min_confirmations: 2,
+                require_canonical_tip: true,
+            },
+        )
+        .unwrap();
+    assert!(rep_ok.signature_valid);
+    assert!(rep_ok.inclusion_verified);
+    assert!(rep_ok.settlement_verified);
+    assert_eq!(rep_ok.confirmations, 2);
+    assert_eq!(rep_ok.stage, PaymentVerificationStage::SettlementVerified);
+
+    // 2. Wrong transaction ID
+    let mut bad_txid = proof.clone();
+    bad_txid.tx_id = hex::encode([0xfe; 32]);
+    assert!(matches!(
+        bad_txid.verify_with_tx_inclusion(
+            TESTNET_CHAIN_ID,
+            None,
+            &tx,
+            &block_txs,
+            &h1,
+            Some(&trusted_anchor)
+        ),
+        Err(ProofError::InvalidSignature)
+    ));
+    let other_tx = make_signed_transfer(
+        TESTNET_CHAIN_ID,
+        1,
+        &sender.address,
+        &recipient.address,
+        amount,
+        BASE_TX_FEE_PULSE,
+        &sender.public_key,
+        &sender.secret_key,
+    );
+    assert_eq!(
+        proof
+            .verify_with_tx_inclusion(
+                TESTNET_CHAIN_ID,
+                None,
+                &other_tx,
+                &block_txs,
+                &h1,
+                Some(&trusted_anchor)
+            )
+            .unwrap_err(),
+        ProofError::InvalidField("tx_id")
+    );
+
+    // 3. Wrong amount
+    assert_eq!(
+        proof
+            .verify_with_tx_inclusion(
+                TESTNET_CHAIN_ID,
+                None,
+                &tx,
+                &block_txs,
+                &h1,
+                Some(&trusted_anchor)
+            )
+            .map(|r| r.settlement_verified),
+        Ok(true)
+    );
+    let mut wrong_amt_tx = tx.clone();
+    if let takt_core::wire::TxPayload::Transfer {
+        ref mut amount_pulse,
+        ..
+    } = wrong_amt_tx.payload
+    {
+        *amount_pulse = (amount + 1).to_string();
+    }
+    assert!(matches!(
+        proof.verify_with_tx_inclusion(
+            TESTNET_CHAIN_ID,
+            None,
+            &wrong_amt_tx,
+            &block_txs,
+            &h1,
+            Some(&trusted_anchor)
+        ),
+        Err(ProofError::InvalidField("tx_id"))
+    ));
+
+    // 4. Wrong recipient
+    assert!(matches!(
+        proof.verify_with_tx_inclusion(
+            TESTNET_CHAIN_ID,
+            Some(&decoy.address),
+            &tx,
+            &block_txs,
+            &h1,
+            Some(&trusted_anchor),
+        ),
+        Err(ProofError::RecipientMismatch { .. })
+    ));
+
+    // 5. Wrong tx_root
+    let mut bad_hdr_txroot = h1.clone();
+    bad_hdr_txroot.tx_root = "22".repeat(32);
+    assert_eq!(
+        proof
+            .verify_with_tx_inclusion(
+                TESTNET_CHAIN_ID,
+                None,
+                &tx,
+                &block_txs,
+                &bad_hdr_txroot,
+                Some(&trusted_anchor)
+            )
+            .unwrap_err(),
+        ProofError::InvalidField("tx_root")
+    );
+
+    // 6. Wrong block header (tampered PoW / block_hash mismatch)
+    let mut bad_hdr = h1.clone();
+    bad_hdr.nonce += 1;
+    assert_eq!(
+        proof
+            .verify_with_tx_inclusion(
+                TESTNET_CHAIN_ID,
+                None,
+                &tx,
+                &block_txs,
+                &bad_hdr,
+                Some(&trusted_anchor)
+            )
+            .unwrap_err(),
+        ProofError::RootAnchorMismatch
+    );
+
+    // 7. Untrusted checkpoint
+    let untrusted_anchor = sample_anchor(
+        1,
+        h1.block_hash(),
+        smt_root,
+        state_root_v2,
+        TrustedRootSource::UntrustedRpc,
+    );
+    assert_eq!(
+        proof
+            .verify_with_tx_inclusion(
+                TESTNET_CHAIN_ID,
+                None,
+                &tx,
+                &block_txs,
+                &h1,
+                Some(&untrusted_anchor)
+            )
+            .unwrap_err(),
+        ProofError::UntrustedRootSource
+    );
+
+    // 8. Transaction removed from block (reorged/omitted)
+    assert_eq!(
+        proof
+            .verify_with_tx_inclusion(TESTNET_CHAIN_ID, None, &tx, &[], &h1, Some(&trusted_anchor))
+            .unwrap_err(),
+        ProofError::InvalidField("tx_inclusion")
+    );
+
+    // 9. Insufficient confirmation depth (1 confirmation < min_confirmations 3 -> NOT SettlementVerified)
+    let rep_shallow = proof
+        .verify_with_tx_inclusion_policy(
+            TESTNET_CHAIN_ID,
+            Some(&recipient.address),
+            &tx,
+            &block_txs,
+            &h1,
+            &[h0.clone(), h1.clone()],
+            Some(&trusted_anchor),
+            SettlementPolicy {
+                min_confirmations: 3,
+                require_canonical_tip: true,
+            },
+        )
+        .unwrap();
+    assert!(rep_shallow.signature_valid);
+    assert!(rep_shallow.inclusion_verified);
+    assert!(!rep_shallow.settlement_verified);
+    assert_eq!(rep_shallow.confirmations, 1);
+    assert_eq!(
+        rep_shallow.stage,
+        PaymentVerificationStage::InclusionVerified
+    );
+
+    // 10. Wrong chain_id
+    assert!(matches!(
+        proof.verify_with_tx_inclusion(
+            MAINNET_CHAIN_ID,
+            None,
+            &tx,
+            &block_txs,
+            &h1,
+            Some(&trusted_anchor)
+        ),
+        Err(ProofError::NetworkMismatch { .. })
     ));
 }

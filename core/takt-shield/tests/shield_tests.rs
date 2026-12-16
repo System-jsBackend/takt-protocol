@@ -1,7 +1,10 @@
 use takt_core::constants::{MAINNET_CHAIN_ID, PULSE_PER_TAKT, TESTNET_CHAIN_ID};
+use takt_core::core2::ShieldedConfidentialityBackend;
 use takt_shield::{
-    build_transfer_input, build_unshield_input, compute_transfer_sighash,
+    build_confidential_spend_input, build_transfer_input, build_unshield_input,
+    compute_transfer_sighash, ConfidentialCommitmentBackend, ConfidentialValueOpening,
     IncrementalCommitmentTree, Note, NoteCommitment, ShieldError, ShieldedPool, SpendingKey,
+    TransparentPrototypeBackend,
 };
 
 const SANDBOX_CHAIN_ID: u64 = 999_001;
@@ -482,4 +485,105 @@ fn test_incremental_merkle_tree_witness_updates_and_reorg_rollback() {
     assert_eq!(pool.supply().transparent_supply_pulse, 100 * PULSE_PER_TAKT);
     assert_eq!(pool.supply().shielded_pool_pulse, 0);
     assert!(pool.supply().is_conserved());
+}
+
+#[test]
+fn test_confidential_commitment_backend_roundtrip_and_non_zk_disclosure() {
+    // Confidentiality vs ZK honesty flags must never overclaim ZK range circuits.
+    const {
+        assert!(!TransparentPrototypeBackend::IS_ZERO_KNOWLEDGE);
+        assert!(!ConfidentialCommitmentBackend::IS_ZERO_KNOWLEDGE);
+        assert!(!ConfidentialCommitmentBackend::HAS_ZK_RANGE_CIRCUIT);
+        assert!(ConfidentialCommitmentBackend::HIDES_PLAINTEXT_FROM_PUBLIC);
+        assert!(ConfidentialCommitmentBackend::IS_POST_QUANTUM);
+    }
+
+    let alice = SpendingKey::from_seed([71u8; 32]).expect("alice");
+    let bob = SpendingKey::from_seed([72u8; 32]).expect("bob");
+    let bob_ivk = bob.full_viewing_key().incoming_viewing_key();
+    let alice_ivk = alice.full_viewing_key().incoming_viewing_key();
+
+    let note = Note::new(
+        bob.owner_pk_hash(),
+        15 * PULSE_PER_TAKT,
+        [73u8; 32],
+        b"invoice-confidential".to_vec(),
+    )
+    .unwrap();
+    let blinding = [74u8; 32];
+    let payload = ConfidentialCommitmentBackend::encrypt_note_with_nonce(
+        &bob_ivk, &note, blinding, [75u8; 32],
+    )
+    .unwrap();
+
+    // Only Bob's IVK can decrypt & verify commitment; Alice's IVK fails.
+    let decrypted = ConfidentialCommitmentBackend::decrypt_note(&bob_ivk, &payload).unwrap();
+    assert_eq!(decrypted, note);
+    assert!(matches!(
+        ConfidentialCommitmentBackend::decrypt_note(&alice_ivk, &payload),
+        Err(ShieldError::DecryptionFailed)
+    ));
+
+    // Ciphertext tampering must fail MAC verification.
+    let mut bad_payload = payload.clone();
+    bad_payload.ciphertext[0] ^= 0xff;
+    assert!(matches!(
+        ConfidentialCommitmentBackend::decrypt_note(&bob_ivk, &bad_payload),
+        Err(ShieldError::DecryptionFailed)
+    ));
+
+    // Envelope conservation check: matching sum passes, mismatched sum fails.
+    let cm_out = note.commitment().unwrap();
+    let in_open = [ConfidentialValueOpening {
+        value_pulse: 15 * PULSE_PER_TAKT,
+        vcm_blinding: [76u8; 32],
+    }];
+    let out_open = [ConfidentialValueOpening {
+        value_pulse: 15 * PULSE_PER_TAKT,
+        vcm_blinding: blinding,
+    }];
+    let env = ConfidentialCommitmentBackend::build_confidentiality_proof_envelope(
+        b"ctx",
+        &in_open,
+        &out_open,
+        &[cm_out],
+    )
+    .unwrap();
+    let backend = ConfidentialCommitmentBackend;
+    assert!(backend.verify_confidentiality_proof(b"ctx", &env));
+    assert!(!backend.verify_confidentiality_proof(b"wrong-ctx", &env));
+
+    let inflated = [ConfidentialValueOpening {
+        value_pulse: 16 * PULSE_PER_TAKT,
+        vcm_blinding: blinding,
+    }];
+    assert!(matches!(
+        ConfidentialCommitmentBackend::build_confidentiality_proof_envelope(
+            b"ctx",
+            &in_open,
+            &inflated,
+            &[cm_out]
+        ),
+        Err(ShieldError::ValueMismatch { .. })
+    ));
+
+    // Also verify build_confidential_spend_input produces valid ML-DSA-65 spend auth sig.
+    let mut tree = IncrementalCommitmentTree::new();
+    let pos = tree.append(cm_out).unwrap();
+    let witness = tree.witness(pos).unwrap();
+    let nf = bob.derive_nullifier(&cm_out, pos);
+    let spend = build_confidential_spend_input(
+        &bob,
+        SANDBOX_CHAIN_ID,
+        note,
+        blinding,
+        witness,
+        tree.root(),
+        &[nf],
+        &[cm_out],
+        &[payload.value_commitment],
+    )
+    .unwrap();
+    assert_eq!(spend.nullifier, nf);
+    assert_eq!(spend.public_key.len(), bob.public_key().len());
 }

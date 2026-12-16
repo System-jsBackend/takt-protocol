@@ -484,6 +484,18 @@ fn test_light_client_measurements() {
     let pow_scratchpad_bytes = 32_768 * size_of::<u64>();
     let estimated_verifier_ram_bytes =
         header_node_bytes * 2 + pow_scratchpad_bytes + json_proof_bytes;
+    let os_peak_ram_bytes = takt_light::verifier::measure_process_peak_ram_bytes().unwrap_or(0);
+
+    // Also verify single-thread helper & local trust rejection when store lacks anchor
+    let single_verdict = verifier
+        .verify_account_proof_single_thread(&proof, &anchor)
+        .expect("single-thread verify");
+    assert!(single_verdict.valid);
+    let empty_store = CheckpointStore::new();
+    let local_err = verifier
+        .verify_account_proof_local_trust(&proof, &anchor, &empty_store)
+        .unwrap_err();
+    assert!(matches!(local_err, LightClientError::UntrustedRootSource));
 
     println!("=== takt-light Phase 2 Measurements ===");
     println!("raw_merkle_proof_bytes: {raw_proof_bytes}");
@@ -491,6 +503,7 @@ fn test_light_client_measurements() {
     println!("header_node_struct_bytes: {header_node_bytes}");
     println!("pow_scratchpad_bytes: {pow_scratchpad_bytes}");
     println!("estimated_verifier_ram_bytes: {estimated_verifier_ram_bytes}");
+    println!("os_peak_ram_bytes: {os_peak_ram_bytes}");
     println!("account_proof_verify_us: {proof_verify_us}");
     println!("header_pow_and_linkage_verify_us: {header_verify_us}");
 }

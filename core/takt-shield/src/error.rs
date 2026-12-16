@@ -77,4 +77,13 @@ pub enum ShieldError {
 
     #[error("supply conservation invariant violated (transparent + shielded + burned != minted)")]
     SupplyConservationViolated,
+
+    #[error("invalid blinded value commitment")]
+    InvalidValueCommitment,
+
+    #[error("invalid or tampered confidential note ciphertext: {0}")]
+    InvalidCiphertext(String),
+
+    #[error("confidential note decryption failed (wrong viewing key or tampered MAC)")]
+    DecryptionFailed,
 }
