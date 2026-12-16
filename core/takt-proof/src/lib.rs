@@ -25,6 +25,4 @@ pub use commitment::{
     PAYMENT_PROOF_VERSION, PROVENANCE_DISCLAIMER,
 };
 pub use error::ProofError;
-pub use proof::{
-    DisclosurePolicy, PaymentProof, PaymentProofInput, PaymentVerificationReport,
-};
+pub use proof::{DisclosurePolicy, PaymentProof, PaymentProofInput, PaymentVerificationReport};

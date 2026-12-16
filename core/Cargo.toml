@@ -5,6 +5,9 @@ members = [
     "takt-light",
     "takt-shield",
     "takt-proof",
+    "takt-fold",
+    "takt-pruning",
+    "takt-assets",
     "takt-node",
 ]
 resolver = "2"

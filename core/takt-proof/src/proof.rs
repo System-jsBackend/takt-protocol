@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use sha3::{Digest, Sha3_256};
 use takt_core::constants::{ML_DSA_65_PK_LEN, ML_DSA_65_SIG_LEN};
 use takt_core::core2::{
-    ExperimentalStateRootV2, PaymentVerificationStage, VerificationVerdict, CORE2_EXPERIMENTAL_NOTICE,
+    ExperimentalStateRootV2, PaymentVerificationStage, VerificationVerdict,
+    CORE2_EXPERIMENTAL_NOTICE,
 };
 use takt_core::crypto::{address_to_hash32, sign_message, verify_signature};
 use takt_core::pow::hash_meets_difficulty;
@@ -423,7 +424,9 @@ impl PaymentProof {
                 actual: tx.chain_id,
             });
         }
-        let tx_hash = tx.tx_hash().map_err(|_| ProofError::InvalidField("tx_id"))?;
+        let tx_hash = tx
+            .tx_hash()
+            .map_err(|_| ProofError::InvalidField("tx_id"))?;
         if hex::encode(tx_hash) != self.tx_id {
             return Err(ProofError::InvalidField("tx_id"));
         }

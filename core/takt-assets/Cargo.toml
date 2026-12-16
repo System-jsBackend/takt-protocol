@@ -6,8 +6,6 @@ license = "MIT"
 authors = ["Takt Protocol Contributors"]
 description = "TAKT-30 Native Asset Standard (Phase 7, experimental non-consensus sandbox/testnet crate)"
 
-[workspace]
-
 [dependencies]
 takt-core = { path = "../takt-core" }
 takt-state-tree = { path = "../takt-state-tree" }
