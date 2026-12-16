@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "takt-core",
+    "takt-state-tree",
     "takt-node",
 ]
 resolver = "2"

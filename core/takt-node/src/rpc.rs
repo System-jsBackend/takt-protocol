@@ -431,6 +431,139 @@ pub async fn dispatch_method(
             }
             Ok(json!({ "accepted": true, "height": block.header.height, "hash": block.hash }))
         }
+        "takt_getStateRootV2" => {
+            let st = shared.chain.lock().await;
+            Ok(json!({
+                "experimental": true,
+                "consensusActive": false,
+                "height": st.state.height,
+                "tipHash": st.state.tip_hash,
+                "legacyStateRoot": st.state.compute_state_root(),
+                "smtRootV2": st.state_tree_v2.smt_root_hex(),
+                "stateRootV2": st.state_tree_v2.state_root_v2_hex(),
+                "totalMintedPulse": st.state.total_minted_pulse.to_string(),
+                "totalBurnedPulse": st.state.total_burned_pulse.to_string(),
+                "trustWarning": takt_state_tree::UNTRUSTED_PROOF_SERVER_WARNING,
+            }))
+        }
+        "takt_getAccountProof" => {
+            let addr = params
+                .get("address")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing 'address'".to_string())?
+                .trim();
+            let st = shared.chain.lock().await;
+            let acct = st.state.accounts.get(addr);
+            let proof = st
+                .state_tree_v2
+                .get_account_proof(addr, acct)
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::to_value(proof).map_err(|e| e.to_string())?)
+        }
+        "takt_verifyAccountProof" => {
+            let addr = params
+                .get("address")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing 'address'".to_string())?
+                .trim();
+            let bal_str = params
+                .get("balancePulse")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing 'balancePulse' decimal string".to_string())?;
+            let balance_pulse = bal_str
+                .trim()
+                .parse::<u128>()
+                .map_err(|e| format!("invalid 'balancePulse': {e}"))?;
+            let nonce = match params.get("nonce") {
+                Some(Value::Number(n)) => n
+                    .as_u64()
+                    .ok_or_else(|| "invalid numeric 'nonce'".to_string())?,
+                Some(Value::String(s)) => s
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|e| format!("invalid 'nonce': {e}"))?,
+                _ => return Err("missing 'nonce'".to_string()),
+            };
+            let expected_exists = params.get("exists").and_then(|v| v.as_bool());
+            let proof_hex = params
+                .get("proofHex")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing 'proofHex'".to_string())?;
+            let clean_proof = proof_hex.trim().strip_prefix("0x").unwrap_or(proof_hex.trim());
+            let proof_bytes =
+                hex::decode(clean_proof).map_err(|e| format!("invalid 'proofHex': {e}"))?;
+
+            let valid = if let Some(state_root_hex) =
+                params.get("stateRootV2").and_then(|v| v.as_str())
+            {
+                let trusted_state_root = takt_state_tree::decode_hex_32(state_root_hex)
+                    .map_err(|e| e.to_string())?;
+                let smt_root_hex = params
+                    .get("smtRootV2")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        "missing 'smtRootV2' when verifying against 'stateRootV2'".to_string()
+                    })?;
+                let claimed_smt_root =
+                    takt_state_tree::decode_hex_32(smt_root_hex).map_err(|e| e.to_string())?;
+                let minted_pulse = params
+                    .get("totalMintedPulse")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        "missing 'totalMintedPulse' when verifying against 'stateRootV2'".to_string()
+                    })?
+                    .trim()
+                    .parse::<u128>()
+                    .map_err(|e| format!("invalid 'totalMintedPulse': {e}"))?;
+                let burned_pulse = params
+                    .get("totalBurnedPulse")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        "missing 'totalBurnedPulse' when verifying against 'stateRootV2'".to_string()
+                    })?
+                    .trim()
+                    .parse::<u128>()
+                    .map_err(|e| format!("invalid 'totalBurnedPulse': {e}"))?;
+
+                takt_state_tree::verify_account_proof_against_state_root_v2(
+                    addr,
+                    balance_pulse,
+                    nonce,
+                    expected_exists,
+                    &proof_bytes,
+                    &claimed_smt_root,
+                    minted_pulse,
+                    burned_pulse,
+                    &trusted_state_root,
+                )
+                .map_err(|e| e.to_string())?
+            } else if let Some(smt_root_hex) = params.get("smtRootV2").and_then(|v| v.as_str()) {
+                let trusted_smt_root =
+                    takt_state_tree::decode_hex_32(smt_root_hex).map_err(|e| e.to_string())?;
+                takt_state_tree::verify_account_proof_against_smt_root(
+                    addr,
+                    balance_pulse,
+                    nonce,
+                    expected_exists,
+                    &proof_bytes,
+                    &trusted_smt_root,
+                )
+                .map_err(|e| e.to_string())?
+            } else {
+                return Err(
+                    "missing 'smtRootV2' or 'stateRootV2': verifier must supply a trusted root"
+                        .to_string(),
+                );
+            };
+
+            Ok(json!({
+                "experimental": true,
+                "valid": valid,
+                "address": addr,
+                "exists": expected_exists.unwrap_or(balance_pulse > 0 || nonce > 0),
+                "trustWarning": takt_state_tree::UNTRUSTED_PROOF_SERVER_WARNING,
+            }))
+        }
         _ => Err(format!("unknown RPC method: {method}")),
     }
 }

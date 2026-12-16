@@ -13,6 +13,10 @@ use takt_core::{
     ChainState, SignedTransaction, TaktKeypair, TxPayload, MAX_BLOCK_TXS, MAX_MEMPOOL_TXS,
     MAX_TX_BYTES,
 };
+use takt_state_tree::{
+    collect_block_touched_keys, AccountDelta, ChannelDelta, StateTreeCheckpoint, TaktStateTree,
+    UndoEntry,
+};
 use tokio::sync::{broadcast, Mutex};
 use tokio::time::{sleep, Duration};
 
@@ -25,6 +29,8 @@ pub const MAX_REORG_DEPTH: u64 = 20_000;
 pub struct PersistentChain {
     pub db: Db,
     pub state: ChainState,
+    /// Experimental Core 2.0 Phase 1 Sparse Merkle Tree shadow state (non-consensus).
+    pub state_tree_v2: TaktStateTree,
     pub seen_txs: HashSet<String>,
     /// Deterministik olarak gecersiz bulunan catallanma dallarinin kok blok hash'leri
     /// (bellekte; her acilista bos). Tekrar tekrar genesis'ten replay yapilmasini onler.
@@ -38,25 +44,64 @@ impl PersistentChain {
         genesis_miner_address: Option<&str>,
     ) -> Result<Self, String> {
         let db = sled::open(data_dir).map_err(|e| format!("sled open error: {e}"))?;
-        let state = if let Some(bytes) = db.get("meta:state").map_err(|e| e.to_string())? {
-            serde_json::from_slice::<ChainState>(&bytes).map_err(|e| e.to_string())?
+        let (state, state_tree_v2) = if let Some(bytes) = db.get("meta:state").map_err(|e| e.to_string())? {
+            let state = serde_json::from_slice::<ChainState>(&bytes).map_err(|e| e.to_string())?;
+            let stored_cp = db
+                .get("meta:state_tree_v2")
+                .map_err(|e| e.to_string())?
+                .map(|raw| serde_json::from_slice::<StateTreeCheckpoint>(&raw))
+                .transpose()
+                .map_err(|e| format!("corrupted meta:state_tree_v2: {e}"))?;
+            let undo_entries = db
+                .get("meta:state_tree_v2_undo")
+                .map_err(|e| e.to_string())?
+                .map(|raw| serde_json::from_slice::<Vec<UndoEntry>>(&raw))
+                .transpose()
+                .map_err(|e| format!("corrupted meta:state_tree_v2_undo: {e}"))?
+                .unwrap_or_default();
+
+            let tree = TaktStateTree::load_and_verify_from_chain_state(
+                &state,
+                stored_cp.as_ref(),
+                undo_entries,
+            )
+            .map_err(|e| format!("state_tree_v2 startup verification failed: {e}"))?;
+
+            if stored_cp.is_none() {
+                let cp_bytes = serde_json::to_vec(&tree.checkpoint()).map_err(|e| e.to_string())?;
+                db.insert("meta:state_tree_v2", cp_bytes).map_err(|e| e.to_string())?;
+                let undo_bytes =
+                    serde_json::to_vec(&tree.export_undo_entries()).map_err(|e| e.to_string())?;
+                db.insert("meta:state_tree_v2_undo", undo_bytes)
+                    .map_err(|e| e.to_string())?;
+                db.flush().map_err(|e| e.to_string())?;
+            }
+            (state, tree)
         } else {
             let mut st = ChainState::new(chain_id);
+            let mut tree = TaktStateTree::from_chain_state(&st).map_err(|e| e.to_string())?;
             if let Some(miner_addr) = genesis_miner_address {
                 let genesis = ChainState::genesis_block(chain_id, miner_addr, GENESIS_TIMESTAMP);
-                st.apply_block(&genesis).map_err(|e| e.to_string())?;
+                apply_block_with_tree_helper(&mut st, &mut tree, &genesis, GENESIS_TIMESTAMP)?;
                 let blk_bytes = serde_json::to_vec(&genesis).map_err(|e| e.to_string())?;
                 db.insert(block_key(0), blk_bytes).map_err(|e| e.to_string())?;
                 let st_bytes = serde_json::to_vec(&st).map_err(|e| e.to_string())?;
                 db.insert("meta:state", st_bytes).map_err(|e| e.to_string())?;
+                let cp_bytes = serde_json::to_vec(&tree.checkpoint()).map_err(|e| e.to_string())?;
+                db.insert("meta:state_tree_v2", cp_bytes).map_err(|e| e.to_string())?;
+                let undo_bytes =
+                    serde_json::to_vec(&tree.export_undo_entries()).map_err(|e| e.to_string())?;
+                db.insert("meta:state_tree_v2_undo", undo_bytes)
+                    .map_err(|e| e.to_string())?;
                 db.flush().map_err(|e| e.to_string())?;
             }
-            st
+            (st, tree)
         };
 
         Ok(Self {
             db,
             state,
+            state_tree_v2,
             seen_txs: HashSet::new(),
             rejected_branches: HashSet::new(),
         })
@@ -66,6 +111,24 @@ impl PersistentChain {
         self.state.tip_hash != "00".repeat(32)
     }
 
+    pub fn apply_block_with_tree(&mut self, block: &Block, now_secs: u64) -> Result<(), String> {
+        apply_block_with_tree_helper(&mut self.state, &mut self.state_tree_v2, block, now_secs)
+    }
+
+    pub fn persist_tree_v2_metadata(&self) -> Result<(), String> {
+        let cp_bytes =
+            serde_json::to_vec(&self.state_tree_v2.checkpoint()).map_err(|e| e.to_string())?;
+        self.db
+            .insert("meta:state_tree_v2", cp_bytes)
+            .map_err(|e| e.to_string())?;
+        let undo_bytes = serde_json::to_vec(&self.state_tree_v2.export_undo_entries())
+            .map_err(|e| e.to_string())?;
+        self.db
+            .insert("meta:state_tree_v2_undo", undo_bytes)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub fn save_block_and_state(&self, block: &Block) -> Result<(), String> {
         let blk_bytes = serde_json::to_vec(block).map_err(|e| e.to_string())?;
         self.db
@@ -73,6 +136,7 @@ impl PersistentChain {
             .map_err(|e| e.to_string())?;
         let st_bytes = serde_json::to_vec(&self.state).map_err(|e| e.to_string())?;
         self.db.insert("meta:state", st_bytes).map_err(|e| e.to_string())?;
+        self.persist_tree_v2_metadata()?;
         self.db.flush().map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -151,6 +215,56 @@ fn block_key(height: u64) -> [u8; 14] {
     k[0..6].copy_from_slice(b"block:");
     k[6..14].copy_from_slice(&height.to_be_bytes());
     k
+}
+
+fn apply_block_with_tree_helper(
+    state: &mut ChainState,
+    tree: &mut TaktStateTree,
+    block: &Block,
+    now_secs: u64,
+) -> Result<(), String> {
+    let (touched_accts, touched_chans) = collect_block_touched_keys(state, block);
+    let prev_accts: Vec<_> = touched_accts
+        .iter()
+        .map(|addr| state.accounts.get(addr).cloned())
+        .collect();
+    let prev_chans: Vec<_> = touched_chans
+        .iter()
+        .map(|cid| state.channels.get(cid).cloned())
+        .collect();
+
+    state
+        .apply_block_at(block, now_secs)
+        .map_err(|e| e.to_string())?;
+
+    let acct_deltas: Vec<AccountDelta<'_>> = touched_accts
+        .iter()
+        .zip(prev_accts.into_iter())
+        .map(|(addr, prev)| AccountDelta {
+            address: addr.as_str(),
+            previous: prev,
+            updated: state.accounts.get(addr).cloned(),
+        })
+        .collect();
+    let chan_deltas: Vec<ChannelDelta<'_>> = touched_chans
+        .iter()
+        .zip(prev_chans.into_iter())
+        .map(|(cid, prev)| ChannelDelta {
+            channel_id: cid.as_str(),
+            previous: prev,
+            updated: state.channels.get(cid).cloned(),
+        })
+        .collect();
+
+    tree.apply_block_delta(
+        state.height,
+        state.tip_hash.clone(),
+        &acct_deltas,
+        &chan_deltas,
+        state.total_minted_pulse,
+        state.total_burned_pulse,
+    )
+    .map_err(|e| e.to_string())
 }
 
 pub struct NodeShared {
@@ -408,7 +522,7 @@ impl NodeShared {
         if extends_tip {
             let mut applied: Vec<Block> = Vec::new();
             for b in blocks.iter() {
-                if st.state.apply_block_at(b, now).is_err() {
+                if st.apply_block_with_tree(b, now).is_err() {
                     break;
                 }
                 if st.save_block_and_state(b).is_err() {
@@ -481,13 +595,14 @@ impl NodeShared {
             return 0;
         }
 
-        let mut new_state = match st.rebuild_state_upto(anc_h, now) {
+        let anchor_state = match st.rebuild_state_upto(anc_h, now) {
             Ok(s) => s,
             Err(_) => {
                 st.rejected_branches.insert(branch[0].hash.clone());
                 return 0;
             }
         };
+        let mut new_state = anchor_state.clone();
         for b in branch.iter() {
             if let Err(e) = new_state.apply_block_at(b, now) {
                 // Deterministik konsensus hatasi -> dal kokunu kalici olarak isaretle.
@@ -501,6 +616,34 @@ impl NodeShared {
         // En agir zincir kazanir; esit ise mevcut zincir korunur.
         if new_state.cumulative_work <= st.state.cumulative_work {
             return 0;
+        }
+
+        // Core 2.0 SMT'yi ortak ataya geri al ve kazanan dali artimli uygula (derin reorgda tam insa fallback).
+        let mut reorged_tree_ok = false;
+        if st.state_tree_v2.can_rollback_to(anc_h)
+            && st.state_tree_v2.rollback_to(anc_h).is_ok()
+        {
+            let mut cursor_state = anchor_state;
+            let mut all_ok = true;
+            for b in branch.iter() {
+                if apply_block_with_tree_helper(
+                    &mut cursor_state,
+                    &mut st.state_tree_v2,
+                    b,
+                    now,
+                )
+                .is_err()
+                {
+                    all_ok = false;
+                    break;
+                }
+            }
+            reorged_tree_ok = all_ok;
+        }
+        if !reorged_tree_ok {
+            if let Ok(rebuilt) = TaktStateTree::from_chain_state(&new_state) {
+                st.state_tree_v2 = rebuilt;
+            }
         }
 
         let mut orphan_txs: Vec<SignedTransaction> = Vec::new();
@@ -525,6 +668,7 @@ impl NodeShared {
             return 0;
         }
         st.state = new_state;
+        let _ = st.persist_tree_v2_metadata();
         // Orphan islemler yeniden kuyruga alinabilsin diye "gorulen" isaretlerini temizle.
         for tx in orphan_txs.iter() {
             if let Ok(h) = tx.tx_hash() {

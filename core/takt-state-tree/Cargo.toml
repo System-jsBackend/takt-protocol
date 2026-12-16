@@ -1,0 +1,16 @@
+[package]
+name = "takt-state-tree"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Experimental Sparse Merkle Tree state commitment and balance/non-membership proof crate for Takt Protocol Core 2.0"
+
+[dependencies]
+takt-core = { path = "../takt-core" }
+sparse-merkle-tree = { version = "=0.6.1", features = ["trie"] }
+sha3 = "=0.10.9"
+rayon = "=1.10.0"
+hex = "=0.4.3"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+thiserror = "=1.0.69"
