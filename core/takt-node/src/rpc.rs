@@ -164,7 +164,7 @@ pub async fn dispatch_method(
                 .min(100) as usize;
             let st = shared.chain.lock().await;
             let mut list: Vec<_> = st.state.channels.values().cloned().collect();
-            list.sort_by(|a, b| b.opened_height.cmp(&a.opened_height));
+            list.sort_by_key(|a| std::cmp::Reverse(a.opened_height));
             list.truncate(limit);
             Ok(json!({ "channels": list }))
         }

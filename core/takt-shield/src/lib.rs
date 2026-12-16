@@ -20,6 +20,6 @@ pub use keys::{derive_nullifier, FullViewingKey, IncomingViewingKey, Nullifier, 
 pub use note::{Note, NoteCommitment, MAX_MEMO_LEN};
 pub use pool::{
     build_transfer_input, build_unshield_input, compute_transfer_sighash, compute_unshield_sighash,
-    NullifierSet, ShieldedPool, SpendInput,
+    NullifierSet, ShieldedPool, SpendInput, TransparentPrototypeBackend,
 };
 pub use tree::{hash_node, Checkpoint, IncrementalCommitmentTree, Witness, TREE_DEPTH};

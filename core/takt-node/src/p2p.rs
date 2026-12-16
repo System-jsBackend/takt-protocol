@@ -355,14 +355,11 @@ pub async fn run_bootnode_connector(bootnodes: Vec<String>, shared: Arc<NodeShar
                     sleep(Duration::from_secs(5)).await;
                     continue;
                 }
-                match TcpStream::connect(&peer).await {
-                    Ok(stream) => {
-                        s.active_connections.fetch_add(1, Ordering::Relaxed);
-                        let rx = s.gossip_tx.subscribe();
-                        handle_peer_stream(stream, peer.clone(), s.clone(), rx).await;
-                        s.active_connections.fetch_sub(1, Ordering::Relaxed);
-                    }
-                    Err(_) => {}
+                if let Ok(stream) = TcpStream::connect(&peer).await {
+                    s.active_connections.fetch_add(1, Ordering::Relaxed);
+                    let rx = s.gossip_tx.subscribe();
+                    handle_peer_stream(stream, peer.clone(), s.clone(), rx).await;
+                    s.active_connections.fetch_sub(1, Ordering::Relaxed);
                 }
                 sleep(Duration::from_secs(5)).await;
             }

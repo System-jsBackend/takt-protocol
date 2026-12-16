@@ -239,7 +239,7 @@ fn apply_block_with_tree_helper(
 
     let acct_deltas: Vec<AccountDelta<'_>> = touched_accts
         .iter()
-        .zip(prev_accts.into_iter())
+        .zip(prev_accts)
         .map(|(addr, prev)| AccountDelta {
             address: addr.as_str(),
             previous: prev,
@@ -248,7 +248,7 @@ fn apply_block_with_tree_helper(
         .collect();
     let chan_deltas: Vec<ChannelDelta<'_>> = touched_chans
         .iter()
-        .zip(prev_chans.into_iter())
+        .zip(prev_chans)
         .map(|(cid, prev)| ChannelDelta {
             channel_id: cid.as_str(),
             previous: prev,

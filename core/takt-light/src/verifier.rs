@@ -53,6 +53,27 @@ impl LightVerifier {
         self.verify_account_proof_with_anchor(proof, &anchor)
     }
 
+    /// Determines the trust source **locally** from `anchor_store` — never trusting any
+    /// `TrustedRootSource` label claimed by an untrusted RPC response.
+    ///
+    /// If `(proof.height, proof.tip_hash)` is not present in `anchor_store`, this method
+    /// forces `TrustedRootSource::UntrustedRpc` and rejects unless `new_unsafe_allow_untrusted()`
+    /// was explicitly constructed.
+    pub fn verify_account_proof_local_trust(
+        &self,
+        proof: &AccountProof,
+        rpc_claimed_anchor: &ExperimentalStateRootV2,
+        anchor_store: &dyn HeaderTrustAnchor,
+    ) -> Result<VerificationVerdict, LightClientError> {
+        let tip_hash = decode_hex_32(&proof.tip_hash)?;
+        if let Some(local_anchor) = anchor_store.trusted_state_root_v2(proof.height, &tip_hash) {
+            return self.verify_account_proof_with_anchor(proof, &local_anchor);
+        }
+        let mut downgraded = rpc_claimed_anchor.clone();
+        downgraded.source = takt_core::core2::TrustedRootSource::UntrustedRpc;
+        self.verify_account_proof_with_anchor(proof, &downgraded)
+    }
+
     /// Verifies an [`AccountProof`] against an [`ExperimentalStateRootV2`] anchor.
     ///
     /// Rejects `TrustedRootSource::UntrustedRpc` unless `new_unsafe_allow_untrusted()`

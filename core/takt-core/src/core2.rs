@@ -118,3 +118,60 @@ pub trait StateProofVerifier {
         trusted_anchor: &ExperimentalStateRootV2,
     ) -> Result<VerificationVerdict, String>;
 }
+
+/// Distinct verification stages for payment proofs (ZIP-0311 / Group B).
+///
+/// - `SignatureValid`: ML-DSA-65 proof signature & selective-disclosure commitments are valid.
+/// - `InclusionVerified`: `tx_id`, canonical `SignedTransaction` payload, `tx_root`, and PoW `BlockHeader` match.
+/// - `SettlementVerified`: `InclusionVerified` AND backed by an independent `ExperimentalStateRootV2` trust anchor.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PaymentVerificationStage {
+    SignatureValid,
+    InclusionVerified,
+    SettlementVerified,
+}
+
+/// Explicit separation of confidentiality (ZK hiding) vs authorization (spend auth)
+/// for `takt-shield`.
+pub trait ShieldedConfidentialityBackend {
+    const BACKEND_NAME: &'static str;
+    const IS_ZERO_KNOWLEDGE: bool;
+    const IS_POST_QUANTUM: bool;
+
+    fn verify_confidentiality_proof(&self, public_inputs: &[u8], proof_bytes: &[u8]) -> bool;
+}
+
+/// Node synchronization / storage modes for Phase 6 (`takt-pruning`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum NodeSyncMode {
+    Archive,
+    Full,
+    Pruned,
+    Light,
+}
+
+/// Proof version identifier for Phase 5 (`takt-fold`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum ProofVersion {
+    V1Experimental,
+    Risc0PrototypeV1,
+}
+
+/// Verification key identifier for Phase 5 (`takt-fold`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub struct VerificationKeyId(pub String);
+
+/// Deterministic 32-byte native asset identifier for Phase 7 (`takt-assets`, TAKT-30).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AssetId(pub [u8; 32]);
+
+/// Asset standard version tag for Phase 7 (`takt-assets`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AssetStandardVersion {
+    Takt30V1,
+}

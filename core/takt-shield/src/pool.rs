@@ -456,4 +456,44 @@ impl ShieldedPool {
         self.checkpoints.truncate(cp_idx + 1);
         Ok(())
     }
+
+    /// Returns `true` if `nullifier` has already been spent.
+    pub fn is_nullifier_spent(&self, nullifier: &Nullifier) -> bool {
+        self.nullifiers.contains(nullifier)
+    }
+
+    /// Verifies exact conservation across transparent + shielded + burned == minted.
+    pub fn verify_supply_conservation(
+        &self,
+        transparent_supply_pulse: u128,
+        total_minted_pulse: u128,
+        total_burned_pulse: u128,
+    ) -> bool {
+        let snap = SupplyConservationSnapshot {
+            transparent_supply_pulse,
+            shielded_pool_pulse: self.supply.shielded_pool_pulse,
+            total_minted_pulse,
+            total_burned_pulse,
+        };
+        snap.is_conserved()
+    }
+}
+
+/// Phase 3 prototype confidentiality backend.
+///
+/// Explicitly discloses `IS_ZERO_KNOWLEDGE = false`: amounts and recipients are NOT hidden
+/// behind a ZK-SNARK/STARK circuit in this prototype; only ML-DSA-65 spend authorization and
+/// SHA3-256 commitments/nullifiers are enforced.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TransparentPrototypeBackend;
+
+impl takt_core::core2::ShieldedConfidentialityBackend for TransparentPrototypeBackend {
+    const BACKEND_NAME: &'static str = "transparent-prototype-sha3-mldsa65";
+    const IS_ZERO_KNOWLEDGE: bool = false;
+    const IS_POST_QUANTUM: bool = true;
+
+    fn verify_confidentiality_proof(&self, _public_inputs: &[u8], proof_bytes: &[u8]) -> bool {
+        // No ZK proof is claimed; only empty/non-forged placeholder is accepted in prototype mode.
+        proof_bytes.is_empty()
+    }
 }

@@ -7,8 +7,13 @@ use crate::error::ProofError;
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Sha3_256};
 use takt_core::constants::{ML_DSA_65_PK_LEN, ML_DSA_65_SIG_LEN};
-use takt_core::core2::{ExperimentalStateRootV2, VerificationVerdict, CORE2_EXPERIMENTAL_NOTICE};
+use takt_core::core2::{
+    ExperimentalStateRootV2, PaymentVerificationStage, VerificationVerdict, CORE2_EXPERIMENTAL_NOTICE,
+};
 use takt_core::crypto::{address_to_hash32, sign_message, verify_signature};
+use takt_core::pow::hash_meets_difficulty;
+use takt_core::state::{BlockHeader, ChainState};
+use takt_core::wire::{SignedTransaction, TxPayload};
 use takt_state_tree::{verify_account_proof_against_state_root_v2, AccountProof};
 
 /// User-controlled selective disclosure policy for `PaymentProof` (ZIP-0311 inspired).
@@ -71,6 +76,17 @@ pub struct PaymentProofInput {
     pub timestamp_blinding: [u8; 32],
     pub disclosure: DisclosurePolicy,
     pub account_proof: Option<AccountProof>,
+}
+
+/// Multi-stage verification report separating signature, inclusion, and settlement.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentVerificationReport {
+    pub signature_valid: bool,
+    pub inclusion_verified: bool,
+    pub settlement_verified: bool,
+    pub stage: PaymentVerificationStage,
+    pub verdict: VerificationVerdict,
 }
 
 /// Verifiable single-payment receipt for Takt Protocol Core 2.0 (ZIP-0311 inspired).
@@ -377,6 +393,120 @@ impl PaymentProof {
         trusted_anchor: &ExperimentalStateRootV2,
     ) -> Result<VerificationVerdict, ProofError> {
         self.verify(expected_chain_id, expected_recipient, Some(trusted_anchor))
+    }
+
+    /// Full multi-stage verification separating `SignatureValid`, `InclusionVerified`, and
+    /// `SettlementVerified`.
+    ///
+    /// - Verifies ML-DSA-65 signature & selective disclosure (`SignatureValid`).
+    /// - Verifies `tx.tx_hash() == proof.tx_id`, canonical `Transfer` payload (`recipient`,
+    ///   `amount_pulse`, optional `sender`), `ChainState::compute_tx_root(block_txs) == header.tx_root == proof.tx_root`,
+    ///   `header.block_hash_hex() == proof.block_hash`, and PoW target (`InclusionVerified`).
+    /// - Marks `SettlementVerified` **only** when `InclusionVerified` AND `trusted_anchor` is
+    ///   present, independently trusted, and matches `(block_height, block_hash, state_root_v2)`.
+    pub fn verify_with_tx_inclusion(
+        &self,
+        expected_chain_id: u64,
+        expected_recipient: Option<&str>,
+        tx: &SignedTransaction,
+        block_txs: &[SignedTransaction],
+        header: &BlockHeader,
+        trusted_anchor: Option<&ExperimentalStateRootV2>,
+    ) -> Result<PaymentVerificationReport, ProofError> {
+        // Stage 1: Signature + selective disclosure
+        let sig_verdict = self.verify(expected_chain_id, expected_recipient, None)?;
+
+        // Stage 2: Transaction inclusion + block header binding
+        if tx.chain_id != self.chain_id || header.chain_id != self.chain_id {
+            return Err(ProofError::NetworkMismatch {
+                expected: self.chain_id,
+                actual: tx.chain_id,
+            });
+        }
+        let tx_hash = tx.tx_hash().map_err(|_| ProofError::InvalidField("tx_id"))?;
+        if hex::encode(tx_hash) != self.tx_id {
+            return Err(ProofError::InvalidField("tx_id"));
+        }
+        match &tx.payload {
+            TxPayload::Transfer {
+                sender,
+                recipient,
+                amount_pulse,
+                ..
+            } => {
+                if recipient != &self.recipient {
+                    return Err(ProofError::RecipientMismatch {
+                        expected: self.recipient.clone(),
+                        actual: recipient.clone(),
+                    });
+                }
+                let amt: u128 = amount_pulse
+                    .parse()
+                    .map_err(|_| ProofError::InvalidField("amount_pulse"))?;
+                if amt != self.amount_pulse {
+                    return Err(ProofError::InvalidField("amount_pulse"));
+                }
+                if let Some(disclosed_sender) = &self.sender_address {
+                    if disclosed_sender != sender {
+                        return Err(ProofError::CommitmentMismatch("sender_address"));
+                    }
+                }
+            }
+            _ => return Err(ProofError::InvalidField("tx_payload")),
+        }
+
+        if !block_txs
+            .iter()
+            .any(|candidate| candidate.tx_hash().ok() == Some(tx_hash))
+        {
+            return Err(ProofError::InvalidField("tx_inclusion"));
+        }
+        let computed_tx_root = ChainState::compute_tx_root(block_txs)
+            .map_err(|_| ProofError::InvalidField("tx_root"))?;
+        if computed_tx_root != header.tx_root || header.tx_root != self.tx_root {
+            return Err(ProofError::InvalidField("tx_root"));
+        }
+        if header.height != self.block_height || header.block_hash_hex() != self.block_hash {
+            return Err(ProofError::RootAnchorMismatch);
+        }
+        if !hash_meets_difficulty(&header.pow_hash(), header.difficulty) {
+            return Err(ProofError::InvalidField("header_pow"));
+        }
+
+        // Stage 3: Settlement verification requires independent trust root
+        let mut warnings = sig_verdict.warnings;
+        let settlement_verified = match trusted_anchor {
+            Some(anchor) => {
+                self.verify_against_anchor(anchor)?;
+                true
+            }
+            None => {
+                warnings.push(
+                    "Inclusion verified against supplied header, but no independent trust anchor supplied; SettlementVerified is false."
+                        .to_string(),
+                );
+                false
+            }
+        };
+
+        let stage = if settlement_verified {
+            PaymentVerificationStage::SettlementVerified
+        } else {
+            PaymentVerificationStage::InclusionVerified
+        };
+
+        Ok(PaymentVerificationReport {
+            signature_valid: true,
+            inclusion_verified: true,
+            settlement_verified,
+            stage,
+            verdict: VerificationVerdict {
+                valid: true,
+                trusted_root_used: settlement_verified,
+                experimental: self.experimental,
+                warnings,
+            },
+        })
     }
 
     fn verify_selective_disclosure(&self) -> Result<(), ProofError> {
